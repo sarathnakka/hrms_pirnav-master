@@ -3,7 +3,7 @@
     "owner": "pirnav-software-solutions-pvt-ltd",
     "name": "PeopleHRSync",
     "slug": "hrms-pirnav",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "orientation": "portrait",
     "icon": "./assets/app-icon.png",
     "userInterfaceStyle": "light",
@@ -39,6 +39,13 @@
         {
           "cameraPermission": "Allow PeopleHRSync to use the camera to capture employee documents.",
           "microphonePermission": false
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow PeopleHRSync to use your camera to capture attendance selfies during check-in and check-out.",
+          "recordAudioAndroid": false
         }
       ],
       "./plugins/withAdiRegistration",

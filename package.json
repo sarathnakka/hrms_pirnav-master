@@ -16,6 +16,7 @@
     "@react-navigation/stack": "^7.10.17",
     "expo": "~54.0.37",
     "expo-build-properties": "~1.0.10",
+    "expo-camera": "~17.0.10",
     "expo-constants": "~18.0.14",
     "expo-dev-client": "~6.0.21",
     "expo-document-picker": "~14.0.8",

@@ -35,8 +35,12 @@ import {
   getAttendanceHistory,
   getAttendanceSettings,
 } from './attendanceApi';
+import AttendanceSelfieCamera from './AttendanceSelfieCamera';
+import { removeAttendanceSelfie } from './attendanceSelfieUtils';
 
 const DEFAULT_CHECK_IN_START_TIME = '08:55:00';
+const ATTENDANCE_LOCATION_MAX_AGE_MS = 30000;
+const ATTENDANCE_ADDRESS_WAIT_MS = 500;
 const REASON_SUBMISSION_STATE = {
   IDLE: 'idle',
   SUBMITTING: 'submitting',
@@ -318,6 +322,43 @@ function formatLocalTimeForState(date = new Date()) {
   ].join(':');
 }
 
+function createAttendanceTiming(type, selfie) {
+  const startedAt = Date.now();
+
+  return {
+    startedAt,
+    mark(stage, details = {}) {
+      if (!__DEV__) return;
+      const { at = Date.now(), ...safeDetails } = details;
+      console.info('[Attendance Submission Timing]', {
+        type,
+        stage,
+        elapsedMs: Math.max(0, at - startedAt),
+        selfieBytes: Number(selfie?.size || 0),
+        ...safeDetails,
+      });
+    },
+  };
+}
+
+function createRequestLifecycleTiming(timing, prefix = 'post') {
+  let requestStartedAt = null;
+
+  return ({ stage, status }) => {
+    if (stage === 'HTTP_REQUEST_STARTED') {
+      requestStartedAt = Date.now();
+      timing?.mark(`${prefix}-start`);
+    }
+
+    if (stage === 'HTTP_RESPONSE_RECEIVED') {
+      timing?.mark(`${prefix}-end`, {
+        status,
+        requestDurationMs: requestStartedAt ? Date.now() - requestStartedAt : null,
+      });
+    }
+  };
+}
+
 export default function MyAttendanceScreen() {
   const { width } = useWindowDimensions();
   const isSmallDevice = width < 360;
@@ -352,6 +393,10 @@ export default function MyAttendanceScreen() {
   const [isVerifyingReasonSubmission, setIsVerifyingReasonSubmission] = useState(false);
   const [reasonSubmissionState, setReasonSubmissionState] = useState(REASON_SUBMISSION_STATE.IDLE);
   const [reasonSubmissionError, setReasonSubmissionError] = useState('');
+  const [selfieFlowType, setSelfieFlowType] = useState('');
+  const [lastCheckoutSelfie, setLastCheckoutSelfie] = useState(null);
+  const [unconfirmedAttendance, setUnconfirmedAttendance] = useState(null);
+  const [isVerifyingAttendance, setIsVerifyingAttendance] = useState(false);
 
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const slideAnim = useRef(new Animated.Value(30)).current;
@@ -361,6 +406,12 @@ export default function MyAttendanceScreen() {
   const activeTabRef = useRef(activeTab);
   const reasonSubmissionLockRef = useRef(false);
   const attendanceMutationGuardRef = useRef(null);
+  const attendanceFlowLockRef = useRef(false);
+  const lastCheckoutSelfieRef = useRef(null);
+  const unconfirmedAttendanceRef = useRef(null);
+  const attendanceAttemptRef = useRef(null);
+  const attendanceAttemptSequenceRef = useRef(0);
+  const checkoutTimingRef = useRef(null);
 
   const effectiveCheckInStartTime =
     attendanceSettings?.checkInStartTime || DEFAULT_CHECK_IN_START_TIME;
@@ -377,13 +428,17 @@ export default function MyAttendanceScreen() {
     isCheckingIn ||
     isCheckingOut ||
     isLoadingAttendanceSettings ||
-    isBeforeCheckInStartTime;
+    isBeforeCheckInStartTime ||
+    Boolean(selfieFlowType) ||
+    Boolean(unconfirmedAttendance);
   const isCheckOutDisabled =
     isLoadingToday ||
     isCheckingIn ||
     isCheckingOut ||
     !isCheckedIn ||
-    isCheckedOut;
+    isCheckedOut ||
+    Boolean(selfieFlowType) ||
+    Boolean(unconfirmedAttendance);
   const attendanceSubtitle = isCheckedOut
     ? 'Your checkout has been recorded for today.'
     : isCheckedIn
@@ -578,6 +633,62 @@ export default function MyAttendanceScreen() {
     }
   }, []);
 
+  const refreshAttendanceAfterMutation = useCallback(async () => {
+    const period = activeTabRef.current;
+
+    if (period !== 'Week') {
+      await Promise.all([
+        loadTodayStatus({ silent: true }),
+        loadHistoryData(period, { silent: true }),
+      ]);
+      return;
+    }
+
+    const historyRequestId = historyRequestIdRef.current + 1;
+    const todayRequestId = todayRequestIdRef.current + 1;
+    historyRequestIdRef.current = historyRequestId;
+    todayRequestIdRef.current = todayRequestId;
+
+    try {
+      const result = await getAttendanceHistory('Week');
+
+      if (!result.success || !Array.isArray(result.data)) {
+        const message = result.message || 'Unable to refresh attendance.';
+        if (historyRequestId === historyRequestIdRef.current) setHistoryError(message);
+        if (todayRequestId === todayRequestIdRef.current) setTodayError(message);
+        return;
+      }
+
+      if (historyRequestId === historyRequestIdRef.current) {
+        setHistoryList(result.data);
+        setHistoryError('');
+      }
+
+      if (todayRequestId === todayRequestIdRef.current) {
+        const todayRecord = findTodayRecordFromCurrentWeek(result.data, new Date());
+        if (todayRecord) {
+          applyTodayRecord(todayRecord);
+        } else if (!clearExpiredAttendanceMutationGuard(new Date())) {
+          resetTodayStatus();
+        }
+        setTodayError('');
+      }
+    } catch (error) {
+      const message = error?.message || 'Unable to refresh attendance.';
+      if (historyRequestId === historyRequestIdRef.current) setHistoryError(message);
+      if (todayRequestId === todayRequestIdRef.current) setTodayError(message);
+    } finally {
+      if (historyRequestId === historyRequestIdRef.current) setIsLoadingHistory(false);
+      if (todayRequestId === todayRequestIdRef.current) setIsLoadingToday(false);
+    }
+  }, [
+    applyTodayRecord,
+    clearExpiredAttendanceMutationGuard,
+    loadHistoryData,
+    loadTodayStatus,
+    resetTodayStatus,
+  ]);
+
   const releaseReasonSubmissionLock = useCallback(() => {
     reasonSubmissionLockRef.current = false;
     setIsSubmittingReason(false);
@@ -585,12 +696,23 @@ export default function MyAttendanceScreen() {
     setReasonSubmissionState(REASON_SUBMISSION_STATE.IDLE);
   }, []);
 
-  const closeReasonModal = useCallback(() => {
+  const closeReasonModal = useCallback(async () => {
     if (reasonSubmissionLockRef.current) return;
 
     setIsReasonModalVisible(false);
     setLocationReason('');
     setLastCapturedLocation(null);
+    const pendingSelfie = lastCheckoutSelfieRef.current;
+    lastCheckoutSelfieRef.current = null;
+    setLastCheckoutSelfie(null);
+    await removeAttendanceSelfie(pendingSelfie);
+    checkoutTimingRef.current?.mark('reason-cancelled');
+    checkoutTimingRef.current = null;
+    if (attendanceAttemptRef.current) {
+      attendanceAttemptRef.current.cancelled = true;
+      attendanceAttemptRef.current = null;
+    }
+    attendanceFlowLockRef.current = false;
     setReasonSubmissionError('');
     setReasonSubmissionState(REASON_SUBMISSION_STATE.IDLE);
   }, []);
@@ -626,8 +748,68 @@ export default function MyAttendanceScreen() {
     };
   }, []);
 
+  const verifyCheckInRecorded = useCallback(async ({ attempts = 3, delayMs = 1500 } = {}) => {
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      if (attempt > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+
+      const result = await getAttendanceHistory('Week');
+      if (result.success && Array.isArray(result.data)) {
+        const todayRecord = findTodayRecordFromCurrentWeek(result.data, new Date());
+        const checkInValue =
+          todayRecord?.checkIn ??
+          todayRecord?.checkInTime ??
+          todayRecord?.checkinTime ??
+          '';
+
+        if (hasValidAttendanceTime(checkInValue)) {
+          return { confirmed: true, record: todayRecord };
+        }
+      }
+    }
+
+    return { confirmed: false, record: null };
+  }, []);
+
+  const completeCheckInSuccess = useCallback((source, selfie, message, onRefreshComplete) => {
+    const rawCheckIn =
+      source?.checkIn ??
+      source?.checkInTime ??
+      source?.checkinTime ??
+      source?.data?.checkIn ??
+      source?.data?.checkInTime ??
+      '';
+    const successfulCheckInTime = hasValidAttendanceTime(rawCheckIn)
+      ? rawCheckIn
+      : formatLocalTimeForState(new Date());
+    const serverTime = formatTime12h(successfulCheckInTime);
+
+    setIsCheckedIn(true);
+    setIsCheckedOut(false);
+    setCheckInTime(serverTime);
+    setCheckOutTime('--');
+    setAttendanceMutationGuard({ type: 'checkin', checkInTime: successfulCheckInTime });
+    if (totalHours === '--' || !totalHours) setTotalHours('0h 0m');
+
+    removeAttendanceSelfie(selfie);
+    unconfirmedAttendanceRef.current = null;
+    setUnconfirmedAttendance(null);
+    if (attendanceAttemptRef.current?.type === 'checkin') {
+      attendanceAttemptRef.current.cancelled = true;
+      attendanceAttemptRef.current = null;
+    }
+    attendanceFlowLockRef.current = false;
+
+    Alert.alert('Check-In Successful!', message || `Checked in at ${serverTime}`);
+    refreshAttendanceAfterMutation().then(
+      () => onRefreshComplete?.(),
+      () => onRefreshComplete?.()
+    );
+  }, [refreshAttendanceAfterMutation, setAttendanceMutationGuard, totalHours]);
+
   const completeReasonCheckoutSuccess = useCallback(
-    async (source, message) => {
+    (source, message, onRefreshComplete) => {
       const rawCheckOut =
         source?.checkOut ??
         source?.checkOutTime ??
@@ -664,6 +846,18 @@ export default function MyAttendanceScreen() {
       setIsReasonModalVisible(false);
       setLocationReason('');
       setLastCapturedLocation(null);
+      const completedSelfie = lastCheckoutSelfieRef.current;
+      lastCheckoutSelfieRef.current = null;
+      setLastCheckoutSelfie(null);
+      removeAttendanceSelfie(completedSelfie);
+      unconfirmedAttendanceRef.current = null;
+      setUnconfirmedAttendance(null);
+      if (attendanceAttemptRef.current?.type === 'checkout') {
+        attendanceAttemptRef.current.cancelled = true;
+        attendanceAttemptRef.current = null;
+      }
+      checkoutTimingRef.current = null;
+      attendanceFlowLockRef.current = false;
       setReasonSubmissionError('');
       setReasonSubmissionState(REASON_SUBMISSION_STATE.COMPLETED);
       releaseReasonSubmissionLock();
@@ -673,12 +867,12 @@ export default function MyAttendanceScreen() {
         message || 'Your location reason and checkout were recorded.'
       );
 
-      await Promise.all([
-        loadTodayStatus({ silent: true }),
-        loadHistoryData(activeTabRef.current, { silent: true }),
-      ]);
+      refreshAttendanceAfterMutation().then(
+        () => onRefreshComplete?.(),
+        () => onRefreshComplete?.()
+      );
     },
-    [loadHistoryData, loadTodayStatus, releaseReasonSubmissionLock, setAttendanceMutationGuard]
+    [refreshAttendanceAfterMutation, releaseReasonSubmissionLock, setAttendanceMutationGuard]
   );
 
   const reconcileAlreadyCheckedOut = useCallback(async () => {
@@ -734,6 +928,22 @@ export default function MyAttendanceScreen() {
   useEffect(() => {
     activeTabRef.current = activeTab;
   }, [activeTab]);
+
+  useEffect(() => {
+    lastCheckoutSelfieRef.current = lastCheckoutSelfie;
+  }, [lastCheckoutSelfie]);
+
+  useEffect(() => {
+    unconfirmedAttendanceRef.current = unconfirmedAttendance;
+  }, [unconfirmedAttendance]);
+
+  useEffect(() => () => {
+    if (attendanceAttemptRef.current) {
+      attendanceAttemptRef.current.cancelled = true;
+    }
+    removeAttendanceSelfie(lastCheckoutSelfieRef.current);
+    removeAttendanceSelfie(unconfirmedAttendanceRef.current?.selfie);
+  }, []);
 
   useEffect(() => {
     Animated.parallel([
@@ -799,6 +1009,91 @@ export default function MyAttendanceScreen() {
     setSelectedHistoryRecord(null);
   }, []);
 
+  const recordAttemptLocationStage = useCallback((attempt, event) => {
+    if (!attempt || attempt.cancelled || !event?.stage) return;
+    attempt.locationStages[event.stage] = event;
+    attempt.timing?.mark(event.stage, event);
+  }, []);
+
+  const startAttendanceAttempt = useCallback((type) => {
+    if (attendanceAttemptRef.current) {
+      attendanceAttemptRef.current.cancelled = true;
+    }
+
+    const attempt = {
+      id: attendanceAttemptSequenceRef.current + 1,
+      type,
+      cancelled: false,
+      locationResolved: false,
+      locationStages: {},
+      timing: null,
+    };
+    attendanceAttemptSequenceRef.current = attempt.id;
+    attendanceAttemptRef.current = attempt;
+    attempt.locationPromise = getCurrentLocation({
+      requestPermission: false,
+      showAlerts: false,
+      addressWaitMs: ATTENDANCE_ADDRESS_WAIT_MS,
+      onStage: (event) => recordAttemptLocationStage(attempt, event),
+    }).then((result) => {
+      attempt.locationResolved = true;
+      return result;
+    });
+
+    return attempt;
+  }, [recordAttemptLocationStage]);
+
+  const cancelAttendanceAttempt = useCallback((attempt = attendanceAttemptRef.current) => {
+    if (attempt) attempt.cancelled = true;
+    if (attendanceAttemptRef.current === attempt) attendanceAttemptRef.current = null;
+  }, []);
+
+  const resolveAttendanceLocation = useCallback(async (attempt) => {
+    const wasResolvedAtContinue = attempt.locationResolved;
+    let result = await attempt.locationPromise;
+
+    if (attempt.cancelled || attendanceAttemptRef.current !== attempt) {
+      return { success: false, cancelled: true };
+    }
+
+    const accuracy = Number(result?.location?.accuracy || 0);
+    const ageMs = Date.now() - Number(result?.capturedAt || 0);
+    const isFreshAndUsable =
+      result.success &&
+      Number.isFinite(Number(result?.location?.latitude)) &&
+      Number.isFinite(Number(result?.location?.longitude)) &&
+      (!accuracy || accuracy <= 200) &&
+      ageMs >= 0 &&
+      ageMs <= ATTENDANCE_LOCATION_MAX_AGE_MS;
+
+    if (isFreshAndUsable) {
+      attempt.timing?.mark('location-ready', {
+        source: wasResolvedAtContinue ? 'prefetched' : 'prefetch-in-flight',
+        locationAgeMs: ageMs,
+      });
+      return result;
+    }
+
+    attempt.timing?.mark('location-fallback', {
+      reason: result.code || (result.success ? 'stale-or-unusable' : 'prefetch-failed'),
+    });
+    result = await getCurrentLocation({
+      requestPermission: true,
+      showAlerts: true,
+      addressWaitMs: ATTENDANCE_ADDRESS_WAIT_MS,
+      onStage: (event) => recordAttemptLocationStage(attempt, event),
+    });
+
+    if (attempt.cancelled || attendanceAttemptRef.current !== attempt) {
+      return { success: false, cancelled: true };
+    }
+
+    if (result.success) {
+      attempt.timing?.mark('location-ready', { source: 'foreground' });
+    }
+    return result;
+  }, [recordAttemptLocationStage]);
+
   const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
     try {
@@ -833,52 +1128,10 @@ export default function MyAttendanceScreen() {
       return;
     }
 
-    setIsCheckingIn(true);
-
-    try {
-      const locResult = await getCurrentLocation();
-      if (!locResult.success) {
-        return;
-      }
-
-      const res = await checkInAttendance(locResult.location);
-
-      if (res.success) {
-        const rawServerCheckIn =
-          res.data?.checkIn ??
-          res.data?.checkInTime ??
-          res.data?.data?.checkIn ??
-          res.data?.data?.checkInTime ??
-          '';
-        const successfulCheckInTime = rawServerCheckIn || formatLocalTimeForState(now);
-        const serverTime = formatTime12h(successfulCheckInTime);
-
-        setIsCheckedIn(true);
-        setIsCheckedOut(false);
-        setCheckInTime(serverTime);
-        setCheckOutTime('--');
-        setAttendanceMutationGuard({
-          type: 'checkin',
-          checkInTime: successfulCheckInTime,
-        });
-        if (totalHours === '--' || !totalHours) {
-          setTotalHours('0h 0m');
-        }
-
-        Alert.alert('Check-In Successful!', res.message || `Checked in at ${serverTime}`);
-        await Promise.all([
-          loadTodayStatus({ silent: true }),
-          loadHistoryData(activeTab, { silent: true }),
-        ]);
-      } else {
-        if ((res.message || '').toLowerCase().includes('already checked in')) {
-          loadTodayStatus({ silent: true });
-        }
-        Alert.alert('Check-In Failed', res.message || 'Unable to check in. Please try again.');
-      }
-    } finally {
-      setIsCheckingIn(false);
-    }
+    if (attendanceFlowLockRef.current) return;
+    attendanceFlowLockRef.current = true;
+    startAttendanceAttempt('checkin');
+    setSelfieFlowType('checkin');
   };
 
   const handleCheckOutPress = async () => {
@@ -891,67 +1144,246 @@ export default function MyAttendanceScreen() {
       return;
     }
 
+    if (attendanceFlowLockRef.current) return;
+    attendanceFlowLockRef.current = true;
+    startAttendanceAttempt('checkout');
+    setSelfieFlowType('checkout');
+  };
+
+  const handleSelfieCancel = useCallback(() => {
+    setSelfieFlowType('');
+    cancelAttendanceAttempt();
+    attendanceFlowLockRef.current = false;
+  }, [cancelAttendanceAttempt]);
+
+  const handleSelfieConfirmed = useCallback(async (selfie) => {
+    const flowType = selfieFlowType;
+    if (!flowType || !selfie?.uri) return;
+    const attempt =
+      attendanceAttemptRef.current?.type === flowType
+        ? attendanceAttemptRef.current
+        : startAttendanceAttempt(flowType);
+    const timing = createAttendanceTiming(flowType, selfie);
+    attempt.timing = timing;
+    timing.mark('continue');
+    Object.values(attempt.locationStages).forEach((event) => {
+      timing.mark(event.stage, event);
+    });
+    setSelfieFlowType('');
+
+    if (flowType === 'checkin') {
+      setIsCheckingIn(true);
+      try {
+        const locResult = await resolveAttendanceLocation(attempt);
+        if (!locResult.success) {
+          timing.mark(locResult.cancelled ? 'cancelled' : 'location-failed');
+          removeAttendanceSelfie(selfie);
+          cancelAttendanceAttempt(attempt);
+          attendanceFlowLockRef.current = false;
+          return;
+        }
+
+        const res = await checkInAttendance(
+          { ...locResult.location, selfie },
+          { onLifecycleEvent: createRequestLifecycleTiming(timing) }
+        );
+        if (res.success) {
+          completeCheckInSuccess(res.data, selfie, res.message, () => timing.mark('refresh-complete'));
+          timing.mark('confirmed-ui');
+          cancelAttendanceAttempt(attempt);
+          return;
+        }
+
+        const lowerMessage = String(res.message || '').toLowerCase();
+        const outcomeUnknown =
+          res.isOutcomeUnknown ||
+          res.code === 'REQUEST_TIMEOUT' ||
+          res.code === 'NETWORK_ERROR' ||
+          Number(res.status) >= 500;
+
+        if (lowerMessage.includes('already checked in') || outcomeUnknown) {
+          timing.mark('reconciliation-start');
+          const verification = await verifyCheckInRecorded();
+          timing.mark('reconciliation-end', { confirmed: verification.confirmed });
+          if (verification.confirmed) {
+            completeCheckInSuccess(
+              verification.record,
+              selfie,
+              'Your check-in was recorded.',
+              () => timing.mark('refresh-complete')
+            );
+            timing.mark('confirmed-ui');
+            cancelAttendanceAttempt(attempt);
+            return;
+          }
+        }
+
+        if (outcomeUnknown) {
+          const pendingAttendance = { type: 'checkin', selfie };
+          unconfirmedAttendanceRef.current = pendingAttendance;
+          setUnconfirmedAttendance(pendingAttendance);
+          Alert.alert(
+            'Check-In Status Unconfirmed',
+            'The server did not return a clear result. Verify attendance status before trying again.'
+          );
+          return;
+        }
+
+        timing.mark('request-failed', { status: res.status || null });
+        removeAttendanceSelfie(selfie);
+        cancelAttendanceAttempt(attempt);
+        attendanceFlowLockRef.current = false;
+        Alert.alert('Check-In Failed', res.message || 'Unable to check in. Please try again.');
+      } finally {
+        setIsCheckingIn(false);
+      }
+      return;
+    }
+
     setIsCheckingOut(true);
+    checkoutTimingRef.current = timing;
+    lastCheckoutSelfieRef.current = selfie;
+    setLastCheckoutSelfie(selfie);
 
     try {
-      const locResult = await getCurrentLocation();
+      const locResult = await resolveAttendanceLocation(attempt);
       if (!locResult.success) {
+        lastCheckoutSelfieRef.current = null;
+        setLastCheckoutSelfie(null);
+        timing.mark(locResult.cancelled ? 'cancelled' : 'location-failed');
+        removeAttendanceSelfie(selfie);
+        checkoutTimingRef.current = null;
+        cancelAttendanceAttempt(attempt);
+        attendanceFlowLockRef.current = false;
         return;
       }
 
       setLastCapturedLocation(locResult.location);
-
-      const res = await checkOutAttendance(locResult.location);
+      const res = await checkOutAttendance(
+        { ...locResult.location, selfie },
+        { onLifecycleEvent: createRequestLifecycleTiming(timing) }
+      );
 
       if (res.success) {
-        const now = new Date();
-        const rawServerCheckOut =
-          res.data?.checkOut ??
-          res.data?.checkOutTime ??
-          res.data?.data?.checkOut ??
-          res.data?.data?.checkOutTime ??
-          '';
-        const rawServerHours =
-          res.data?.hours ??
-          res.data?.workingHours ??
-          res.data?.totalHours ??
-          res.data?.data?.hours ??
-          res.data?.data?.workingHours ??
-          res.data?.data?.totalHours ??
-          '';
-        const successfulCheckOutTime = rawServerCheckOut || formatLocalTimeForState(now);
-        const serverTime = formatTime12h(successfulCheckOutTime);
+        completeReasonCheckoutSuccess(
+          res.data,
+          res.message || 'Your checkout was recorded.',
+          () => timing.mark('refresh-complete')
+        );
+        timing.mark('confirmed-ui');
+        checkoutTimingRef.current = null;
+        cancelAttendanceAttempt(attempt);
+        return;
+      }
 
-        setIsCheckedIn(true);
-        setIsCheckedOut(true);
-        setCheckOutTime(serverTime);
-        setAttendanceMutationGuard({
-          type: 'checkout',
-          checkOutTime: successfulCheckOutTime,
-        });
-        if (rawServerHours !== null && rawServerHours !== undefined && String(rawServerHours).trim()) {
-          setTotalHours(String(rawServerHours));
-        }
-
-        Alert.alert('Check-Out Successful!', res.message || `Checked out at ${serverTime}`);
-        await Promise.all([
-          loadTodayStatus({ silent: true }),
-          loadHistoryData(activeTab, { silent: true }),
-        ]);
-      } else if (res.requiresReason) {
+      if (res.requiresReason) {
+        timing.mark('location-reason-required');
         setReasonSubmissionError('');
         setReasonSubmissionState(REASON_SUBMISSION_STATE.IDLE);
         setIsReasonModalVisible(true);
-      } else {
-        if ((res.message || '').toLowerCase().includes('already checked out')) {
-          loadTodayStatus({ silent: true });
-        }
-        Alert.alert('Check-Out Failed', res.message || 'Unable to check out. Please try again.');
+        return;
       }
+
+      const lowerMessage = String(res.message || '').toLowerCase();
+      const outcomeUnknown =
+        res.isOutcomeUnknown ||
+        res.code === 'REQUEST_TIMEOUT' ||
+        res.code === 'NETWORK_ERROR' ||
+        Number(res.status) >= 500;
+
+      if (lowerMessage.includes('already checked out') || outcomeUnknown) {
+        timing.mark('reconciliation-start');
+        const verification = await verifyCheckoutRecorded();
+        timing.mark('reconciliation-end', { confirmed: verification.confirmed });
+        if (verification.confirmed) {
+          completeReasonCheckoutSuccess(
+            verification.record,
+            'Your checkout was recorded.',
+            () => timing.mark('refresh-complete')
+          );
+          timing.mark('confirmed-ui');
+          checkoutTimingRef.current = null;
+          cancelAttendanceAttempt(attempt);
+          return;
+        }
+      }
+
+      if (outcomeUnknown) {
+        const pendingAttendance = { type: 'checkout', selfie };
+        unconfirmedAttendanceRef.current = pendingAttendance;
+        setUnconfirmedAttendance(pendingAttendance);
+        Alert.alert(
+          'Check-Out Status Unconfirmed',
+          'The server did not return a clear result. Verify attendance status before trying again.'
+        );
+        return;
+      }
+
+      lastCheckoutSelfieRef.current = null;
+      setLastCheckoutSelfie(null);
+      setLastCapturedLocation(null);
+      timing.mark('request-failed', { status: res.status || null });
+      removeAttendanceSelfie(selfie);
+      checkoutTimingRef.current = null;
+      cancelAttendanceAttempt(attempt);
+      attendanceFlowLockRef.current = false;
+      Alert.alert('Check-Out Failed', res.message || 'Unable to check out. Please try again.');
     } finally {
       setIsCheckingOut(false);
     }
-  };
+  }, [
+    cancelAttendanceAttempt,
+    completeCheckInSuccess,
+    completeReasonCheckoutSuccess,
+    resolveAttendanceLocation,
+    selfieFlowType,
+    startAttendanceAttempt,
+    verifyCheckInRecorded,
+    verifyCheckoutRecorded,
+  ]);
+
+  const handleVerifyAttendanceStatus = useCallback(async () => {
+    const pending = unconfirmedAttendanceRef.current;
+    if (!pending || isVerifyingAttendance) return;
+    const timing = pending.type === 'checkout'
+      ? checkoutTimingRef.current
+      : attendanceAttemptRef.current?.timing;
+    setIsVerifyingAttendance(true);
+
+    try {
+      timing?.mark('reconciliation-start');
+      const verification = pending.type === 'checkout'
+        ? await verifyCheckoutRecorded()
+        : await verifyCheckInRecorded();
+      timing?.mark('reconciliation-end', { confirmed: verification.confirmed });
+
+      if (verification.confirmed) {
+        if (pending.type === 'checkout') {
+          completeReasonCheckoutSuccess(
+            verification.record,
+            'Your checkout was recorded.',
+            () => timing?.mark('refresh-complete')
+          );
+        } else {
+          completeCheckInSuccess(
+            verification.record,
+            pending.selfie,
+            'Your check-in was recorded.',
+            () => timing?.mark('refresh-complete')
+          );
+        }
+        timing?.mark('confirmed-ui');
+        return;
+      }
+
+      Alert.alert(
+        'Attendance Status Still Unconfirmed',
+        'The attendance record is not yet visible. Please check your connection and verify again before retrying.'
+      );
+    } finally {
+      setIsVerifyingAttendance(false);
+    }
+  }, [completeCheckInSuccess, completeReasonCheckoutSuccess, isVerifyingAttendance, verifyCheckInRecorded, verifyCheckoutRecorded]);
 
   const handleSubmitLocationReason = async () => {
     if (
@@ -967,6 +1399,17 @@ export default function MyAttendanceScreen() {
       setIsReasonModalVisible(false);
       setLocationReason('');
       setLastCapturedLocation(null);
+      const completedSelfie = lastCheckoutSelfieRef.current;
+      lastCheckoutSelfieRef.current = null;
+      setLastCheckoutSelfie(null);
+      await removeAttendanceSelfie(completedSelfie);
+      checkoutTimingRef.current?.mark('already-confirmed');
+      checkoutTimingRef.current = null;
+      if (attendanceAttemptRef.current) {
+        attendanceAttemptRef.current.cancelled = true;
+        attendanceAttemptRef.current = null;
+      }
+      attendanceFlowLockRef.current = false;
       setReasonSubmissionError('');
       setReasonSubmissionState(REASON_SUBMISSION_STATE.COMPLETED);
       Alert.alert('Already Checked Out', 'Your checkout has already been recorded.');
@@ -988,6 +1431,14 @@ export default function MyAttendanceScreen() {
       return;
     }
 
+    if (!lastCheckoutSelfie?.uri) {
+      Alert.alert(
+        'Selfie Required',
+        'The checkout selfie is unavailable. Close this message and start Check Out again.'
+      );
+      return;
+    }
+
     reasonSubmissionLockRef.current = true;
     setReasonSubmissionState(REASON_SUBMISSION_STATE.SUBMITTING);
     setIsSubmittingReason(true);
@@ -995,24 +1446,44 @@ export default function MyAttendanceScreen() {
 
     const payload = {
       ...lastCapturedLocation,
+      selfie: lastCheckoutSelfie,
       locationChangeReason: trimmedReason,
     };
+    const timing =
+      checkoutTimingRef.current || createAttendanceTiming('checkout', lastCheckoutSelfie);
+    checkoutTimingRef.current = timing;
+    timing.mark('reason-submit');
 
     let shouldReleaseLock = true;
 
     try {
-      const res = await checkOutAttendance(payload);
+      const res = await checkOutAttendance(payload, {
+        onLifecycleEvent: createRequestLifecycleTiming(timing, 'reason-post'),
+      });
 
       if (res.success) {
         shouldReleaseLock = false;
-        await completeReasonCheckoutSuccess(
+        completeReasonCheckoutSuccess(
           res.data,
-          'Your location reason and checkout were recorded.'
+          'Your location reason and checkout were recorded.',
+          () => timing.mark('refresh-complete')
         );
+        timing.mark('confirmed-ui');
         return;
       }
 
       if (res.code === 'SESSION_EXPIRED') {
+        const expiredSelfie = lastCheckoutSelfieRef.current;
+        lastCheckoutSelfieRef.current = null;
+        setLastCheckoutSelfie(null);
+        await removeAttendanceSelfie(expiredSelfie);
+        timing.mark('session-expired', { status: res.status || 401 });
+        checkoutTimingRef.current = null;
+        if (attendanceAttemptRef.current) {
+          attendanceAttemptRef.current.cancelled = true;
+          attendanceAttemptRef.current = null;
+        }
+        attendanceFlowLockRef.current = false;
         shouldReleaseLock = false;
         return;
       }
@@ -1024,7 +1495,9 @@ export default function MyAttendanceScreen() {
         lowerMessage.includes('attendance already checked out');
 
       if (alreadyCheckedOut) {
+        timing.mark('reconciliation-start');
         const reconciled = await reconcileAlreadyCheckedOut();
+        timing.mark('reconciliation-end', { confirmed: reconciled });
         if (reconciled) {
           shouldReleaseLock = false;
           return;
@@ -1043,15 +1516,19 @@ export default function MyAttendanceScreen() {
         setReasonSubmissionState(REASON_SUBMISSION_STATE.VERIFYING);
         setIsSubmittingReason(false);
         setIsVerifyingReasonSubmission(true);
+        timing.mark('reconciliation-start');
         const verification = await verifyCheckoutRecorded();
+        timing.mark('reconciliation-end', { confirmed: verification.confirmed });
         setIsVerifyingReasonSubmission(false);
 
         if (verification.confirmed) {
           shouldReleaseLock = false;
-          await completeReasonCheckoutSuccess(
+          completeReasonCheckoutSuccess(
             verification.record,
-            'Checkout was completed successfully.'
+            'Checkout was completed successfully.',
+            () => timing.mark('refresh-complete')
           );
+          timing.mark('confirmed-ui');
           return;
         }
 
@@ -1067,6 +1544,7 @@ export default function MyAttendanceScreen() {
       }
 
       setReasonSubmissionError(res.message || 'Failed to submit location reason. Please try again.');
+      timing.mark('request-failed', { status: res.status || null });
       Alert.alert('Submission Failed', res.message || 'Failed to submit location reason. Please try again.');
     } finally {
       if (shouldReleaseLock) {
@@ -1271,6 +1749,28 @@ export default function MyAttendanceScreen() {
                 </Text>
               </View>
             )}
+            {!!unconfirmedAttendance && (
+              <View style={styles.unconfirmedNotice}>
+                <Ionicons name="shield-checkmark-outline" size={18} color={colors.warning} />
+                <View style={styles.unconfirmedCopy}>
+                  <Text style={styles.unconfirmedTitle}>Attendance status needs verification</Text>
+                  <Text style={styles.unconfirmedText}>Do not submit again until the current status is confirmed.</Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.verifyStatusButton}
+                  onPress={handleVerifyAttendanceStatus}
+                  disabled={isVerifyingAttendance}
+                  accessibilityRole="button"
+                  accessibilityLabel="Verify attendance status"
+                >
+                  {isVerifyingAttendance ? (
+                    <ActivityIndicator color={colors.primary} size="small" />
+                  ) : (
+                    <Text style={styles.verifyStatusText}>Verify</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
         </View>
 
@@ -1412,6 +1912,25 @@ export default function MyAttendanceScreen() {
           />
         }
       />
+
+      <AttendanceSelfieCamera
+        visible={Boolean(selfieFlowType)}
+        type={selfieFlowType}
+        onCancel={handleSelfieCancel}
+        onConfirm={handleSelfieConfirmed}
+      />
+
+      <Modal visible={isCheckingIn || isCheckingOut} transparent animationType="fade">
+        <View style={styles.submissionOverlay}>
+          <View style={styles.submissionCard} accessibilityLiveRegion="polite">
+            <ActivityIndicator color={colors.primary} size="large" />
+            <Text style={styles.submissionTitle}>
+              {isCheckingOut ? 'Submitting check-out' : 'Submitting check-in'}
+            </Text>
+            <Text style={styles.submissionText}>Confirming your location and securely uploading the selfie.</Text>
+          </View>
+        </View>
+      </Modal>
 
       {renderAttendanceDetailsModal()}
 
@@ -1600,6 +2119,45 @@ const styles = StyleSheet.create({
     fontSize: fontSizes.sm,
     fontWeight: fontWeights.semibold,
     lineHeight: 16,
+  },
+  unconfirmedNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    marginTop: spacing.md,
+    padding: spacing.md,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.warning,
+    backgroundColor: colors.warningBackground,
+  },
+  unconfirmedCopy: {
+    flex: 1,
+    minWidth: 0,
+  },
+  unconfirmedTitle: {
+    color: colors.textPrimary,
+    fontSize: fontSizes.base,
+    fontWeight: fontWeights.extraBold,
+  },
+  unconfirmedText: {
+    marginTop: spacing.xs,
+    color: colors.textSecondary,
+    fontSize: fontSizes.sm,
+    fontWeight: fontWeights.medium,
+    lineHeight: 16,
+  },
+  verifyStatusButton: {
+    minHeight: sizes.minTouchTarget,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.lg,
+    borderRadius: radii.lg,
+    backgroundColor: colors.white,
+  },
+  verifyStatusText: {
+    color: colors.primary,
+    fontSize: fontSizes.base,
+    fontWeight: fontWeights.extraBold,
   },
   metricsGrid: {
     flexDirection: 'row',
@@ -1973,6 +2531,36 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: spacing.screen,
+  },
+  submissionOverlay: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: spacing.screen,
+    backgroundColor: colors.overlay,
+  },
+  submissionCard: {
+    width: '100%',
+    maxWidth: 420,
+    alignItems: 'center',
+    gap: spacing.md,
+    padding: spacing.screenVertical,
+    borderRadius: radii.compactCard,
+    backgroundColor: colors.white,
+    ...shadows.modal,
+  },
+  submissionTitle: {
+    color: colors.textPrimary,
+    fontSize: fontSizes.title,
+    fontWeight: fontWeights.extraBold,
+    textAlign: 'center',
+  },
+  submissionText: {
+    color: colors.textSecondary,
+    fontSize: fontSizes.base,
+    fontWeight: fontWeights.medium,
+    lineHeight: 19,
+    textAlign: 'center',
   },
   modalCard: {
     backgroundColor: colors.white,
