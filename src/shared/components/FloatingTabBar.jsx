@@ -1,5 +1,13 @@
-import React from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import {
+  AccessibilityInfo,
+  NativeModules,
+  Platform,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -14,16 +22,166 @@ const TAB_ICONS = {
   [ROUTES.PROFILE]: ['person-outline', 'person'],
 };
 
+function hasNativeExpoView(moduleName, viewName) {
+  if (Platform.OS === 'web') return true;
+  try {
+    const viewManagersMetadata = NativeModules.NativeUnimoduleProxy?.viewManagersMetadata;
+    if (!viewManagersMetadata?.[moduleName]) {
+      return false;
+    }
+    if (globalThis.expo?.getViewConfig) {
+      return Boolean(globalThis.expo.getViewConfig(moduleName, viewName));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getGlassViewComponent() {
+  if (Platform.OS !== 'ios' || !hasNativeExpoView('ExpoGlassEffect', 'GlassView')) {
+    return null;
+  }
+  try {
+    const {
+      GlassView,
+      isGlassEffectAPIAvailable,
+      isLiquidGlassAvailable,
+    } = require('expo-glass-effect');
+    if (isLiquidGlassAvailable?.() && isGlassEffectAPIAvailable?.()) {
+      return GlassView || null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function getBlurViewComponent() {
+  if (!hasNativeExpoView('ExpoBlurView')) {
+    return null;
+  }
+  try {
+    return require('expo-blur').BlurView || null;
+  } catch {
+    return null;
+  }
+}
+
 export default function FloatingTabBar({ state, descriptors, navigation }) {
   const insets = useSafeAreaInsets();
   const { shouldHideFloatingTabBar } = useKeyboardTabBarGuard();
+  const [reduceTransparency, setReduceTransparency] = useState(false);
+
+  useEffect(() => {
+    if (Platform.OS !== 'ios') return undefined;
+
+    let mounted = true;
+    AccessibilityInfo.isReduceTransparencyEnabled?.()
+      .then((enabled) => {
+        if (mounted) {
+          setReduceTransparency(Boolean(enabled));
+        }
+      })
+      .catch(() => {});
+
+    const subscription = AccessibilityInfo.addEventListener?.(
+      'reduceTransparencyChanged',
+      (enabled) => {
+        setReduceTransparency(Boolean(enabled));
+      }
+    );
+
+    return () => {
+      mounted = false;
+      subscription?.remove?.();
+    };
+  }, []);
 
   const activeRouteName = state.routes[state.index]?.name;
   const visibleRoutes = state.routes.filter((route) => VISIBLE_TAB_ROUTES.includes(route.name));
+  const GlassView = !reduceTransparency ? getGlassViewComponent() : null;
+  const BlurView = !reduceTransparency && !GlassView ? getBlurViewComponent() : null;
+  const useSolidSurface = reduceTransparency || (!GlassView && !BlurView);
 
   if (shouldHideFloatingTabBar) {
     return null;
   }
+
+  const tabItems = visibleRoutes.map((route) => {
+    const options = descriptors[route.key].options;
+    const label = options.tabBarLabel || options.title || route.name;
+    const isFocused = activeRouteName === route.name;
+    const [inactiveIcon, activeIcon] = TAB_ICONS[route.name] || ['ellipse-outline', 'ellipse'];
+
+    const onPress = () => {
+      const event = navigation.emit({
+        type: 'tabPress',
+        target: route.key,
+        canPreventDefault: true,
+      });
+
+      if (!isFocused && !event.defaultPrevented) {
+        navigation.navigate(route.name);
+      }
+    };
+
+    return (
+      <TouchableOpacity
+        key={route.key}
+        style={[
+          styles.item,
+          isFocused && (useSolidSurface ? styles.itemActiveSolid : styles.itemActiveGlass),
+        ]}
+        onPress={onPress}
+        activeOpacity={0.78}
+        accessibilityRole="tab"
+        accessibilityState={isFocused ? { selected: true } : {}}
+        accessibilityLabel={options.tabBarAccessibilityLabel || `${label} tab`}
+      >
+        <View style={styles.iconWrap}>
+          <Ionicons
+            name={isFocused ? activeIcon : inactiveIcon}
+            size={21}
+            color={isFocused ? colors.navigation.tabActiveIcon : colors.navigation.tabInactiveIcon}
+          />
+        </View>
+        <Text style={[styles.label, isFocused && styles.labelActive]} numberOfLines={1}>
+          {label}
+        </Text>
+      </TouchableOpacity>
+    );
+  });
+
+  const renderSurface = () => {
+    if (useSolidSurface) {
+      return <View style={[styles.surfaceBase, styles.solidContainer]}>{tabItems}</View>;
+    }
+
+    if (GlassView) {
+      return (
+        <GlassView
+          style={[styles.surfaceBase, styles.glassContainer]}
+          glassEffectStyle="regular"
+          colorScheme="light"
+          isInteractive
+        >
+          {tabItems}
+        </GlassView>
+      );
+    }
+
+    return (
+      <BlurView
+        intensity={Platform.OS === 'ios' ? 78 : 85}
+        tint={Platform.OS === 'ios' ? 'systemChromeMaterialLight' : 'light'}
+        experimentalBlurMethod={Platform.OS === 'android' ? 'dimezisBlurView' : 'none'}
+        style={[styles.surfaceBase, styles.blurContainer]}
+      >
+        {tabItems}
+      </BlurView>
+    );
+  };
 
   return (
     <View
@@ -33,49 +191,7 @@ export default function FloatingTabBar({ state, descriptors, navigation }) {
       ]}
       pointerEvents="box-none"
     >
-      <View style={styles.container}>
-        {visibleRoutes.map((route) => {
-          const options = descriptors[route.key].options;
-          const label = options.tabBarLabel || options.title || route.name;
-          const isFocused = activeRouteName === route.name;
-          const [inactiveIcon, activeIcon] = TAB_ICONS[route.name] || ['ellipse-outline', 'ellipse'];
-
-          const onPress = () => {
-            const event = navigation.emit({
-              type: 'tabPress',
-              target: route.key,
-              canPreventDefault: true,
-            });
-
-            if (!isFocused && !event.defaultPrevented) {
-              navigation.navigate(route.name);
-            }
-          };
-
-          return (
-            <TouchableOpacity
-              key={route.key}
-              style={[styles.item, isFocused && styles.itemActive]}
-              onPress={onPress}
-              activeOpacity={0.82}
-              accessibilityRole="tab"
-              accessibilityState={isFocused ? { selected: true } : {}}
-              accessibilityLabel={options.tabBarAccessibilityLabel || `${label} tab`}
-            >
-              <View style={[styles.iconBubble, isFocused && styles.iconBubbleActive]}>
-                <Ionicons
-                  name={isFocused ? activeIcon : inactiveIcon}
-                  size={20}
-                  color={isFocused ? colors.navigation.tabActiveIcon : colors.navigation.tabInactiveIcon}
-                />
-              </View>
-              <Text style={[styles.label, isFocused && styles.labelActive]} numberOfLines={1}>
-                {label}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
+      <View style={styles.shadowContainer}>{renderSurface()}</View>
     </View>
   );
 }
@@ -88,46 +204,63 @@ const styles = StyleSheet.create({
     bottom: 0,
     paddingHorizontal: spacing.tabHorizontalMargin,
   },
-  container: {
+  shadowContainer: {
+    borderRadius: radii.pill,
+    ...shadows.card,
+  },
+  surfaceBase: {
     minHeight: sizes.floatingTabHeight,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    borderRadius: radii.pill,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs + 1,
+    overflow: 'hidden',
+  },
+  glassContainer: {
+    backgroundColor: 'transparent',
+  },
+  blurContainer: {
+    backgroundColor: colors.navigation.tabGlassFallbackSurface,
+    borderWidth: 1,
+    borderColor: colors.navigation.tabGlassBorder,
+  },
+  solidContainer: {
     backgroundColor: colors.navigation.tabSurface,
-    borderRadius: radii.tabBar,
     borderWidth: 1,
     borderColor: colors.navigation.tabBorder,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.sm,
-    ...shadows.card,
   },
   item: {
     flex: 1,
     minHeight: 54,
+    borderRadius: radii.pill,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingVertical: spacing.xs,
+    paddingHorizontal: spacing.xs,
   },
-  itemActive: {},
-  iconBubble: {
-    width: sizes.tabIconBubble,
-    height: sizes.tabIconBubble,
-    borderRadius: sizes.tabIconBubble / 2,
-    alignItems: 'center',
-    justifyContent: 'center',
+  itemActiveGlass: {
+    backgroundColor: colors.navigation.tabGlassActiveBackground,
   },
-  iconBubbleActive: {
+  itemActiveSolid: {
     backgroundColor: colors.navigation.tabActiveBackground,
     borderWidth: 1,
     borderColor: colors.navigation.tabBorder,
   },
+  iconWrap: {
+    height: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   label: {
-    marginTop: 2,
+    marginTop: 3,
     color: colors.navigation.tabInactiveText,
     fontSize: fontSizes.tabLabel,
     fontWeight: fontWeights.semibold,
   },
   labelActive: {
     color: colors.navigation.tabActiveText,
-    fontWeight: fontWeights.extraBold,
+    fontWeight: fontWeights.bold,
   },
 });

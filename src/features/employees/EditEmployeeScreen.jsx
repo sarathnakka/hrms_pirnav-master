@@ -678,16 +678,32 @@ function SelectionField({ label, value, options, onChange, error, placeholder = 
   );
 }
 
+function getPickerDate(value) {
+  const normalized = dateOnly(value);
+  return normalized ? new Date(`${normalized}T00:00:00`) : new Date();
+}
+
 function DateField({ label, value, onChange, error, disabled = false }) {
   const [showPicker, setShowPicker] = useState(false);
-  const pickerValue = value ? new Date(`${value}T00:00:00`) : new Date();
+  const [iosDate, setIosDate] = useState(() => getPickerDate(value));
+
+  const openPicker = () => {
+    Keyboard.dismiss();
+    setIosDate(getPickerDate(value));
+    setShowPicker(true);
+  };
+
+  const confirmIosDate = () => {
+    onChange(dateOnly(iosDate));
+    setShowPicker(false);
+  };
 
   return (
     <View style={styles.fieldWrap}>
       <Text style={styles.label}>{label}</Text>
       <TouchableOpacity
         style={[styles.input, styles.dateInput, error && styles.inputError, disabled && styles.inputDisabled]}
-        onPress={() => setShowPicker(true)}
+        onPress={openPicker}
         disabled={disabled}
         activeOpacity={0.8}
         accessibilityRole="button"
@@ -699,19 +715,94 @@ function DateField({ label, value, onChange, error, disabled = false }) {
         </Text>
         <Ionicons name="calendar-outline" size={20} color={colors.primary} />
       </TouchableOpacity>
-      {showPicker && (
-        <DateTimePicker
-          value={pickerValue}
-          mode="date"
-          display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-          onChange={(event, selectedDate) => {
-            if (Platform.OS !== 'ios') setShowPicker(false);
-            if (event.type === 'dismissed') return;
-            if (selectedDate) {
-              onChange(dateOnly(selectedDate));
-            }
-          }}
-        />
+      {Platform.OS === 'ios' ? (
+        <Modal
+          visible={showPicker}
+          transparent
+          animationType="fade"
+          statusBarTranslucent
+          onRequestClose={() => setShowPicker(false)}
+        >
+          <View style={styles.dateModalOverlay}>
+            <TouchableOpacity
+              style={StyleSheet.absoluteFill}
+              activeOpacity={1}
+              onPress={() => setShowPicker(false)}
+              accessibilityRole="button"
+              accessibilityLabel={`Close ${label} picker`}
+            />
+            <View style={styles.datePickerCard}>
+              <View style={styles.datePickerHeader}>
+                <View style={styles.datePickerTitleRow}>
+                  <View style={styles.datePickerIconBadge}>
+                    <Ionicons name="calendar-outline" size={18} color={colors.primary} />
+                  </View>
+                  <View style={styles.datePickerTitleWrap}>
+                    <Text style={styles.datePickerTitle}>{label}</Text>
+                    <Text style={styles.datePickerSubtitle}>{formatDisplayDate(dateOnly(iosDate))}</Text>
+                  </View>
+                </View>
+                <TouchableOpacity
+                  style={styles.modalClose}
+                  onPress={() => setShowPicker(false)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Close ${label} picker`}
+                >
+                  <Ionicons name="close" size={20} color={colors.textSecondary} />
+                </TouchableOpacity>
+              </View>
+              <View style={styles.datePickerWheelWrap}>
+                <DateTimePicker
+                  value={iosDate}
+                  mode="date"
+                  display="spinner"
+                  style={styles.datePickerWheel}
+                  onChange={(event, selectedDate) => {
+                    if (event?.type === 'dismissed') return;
+                    if (selectedDate) {
+                      setIosDate(selectedDate);
+                    }
+                  }}
+                />
+              </View>
+              <View style={styles.datePickerActions}>
+                <TouchableOpacity
+                  style={styles.datePickerCancelButton}
+                  onPress={() => setShowPicker(false)}
+                  activeOpacity={0.78}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Cancel ${label}`}
+                >
+                  <Text style={styles.datePickerCancelText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.datePickerDoneButton}
+                  onPress={confirmIosDate}
+                  activeOpacity={0.84}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Done selecting ${label}`}
+                >
+                  <Text style={styles.datePickerDoneText}>Done</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+      ) : (
+        showPicker && (
+          <DateTimePicker
+            value={getPickerDate(value)}
+            mode="date"
+            display="default"
+            onChange={(event, selectedDate) => {
+              setShowPicker(false);
+              if (event?.type === 'dismissed') return;
+              if (selectedDate) {
+                onChange(dateOnly(selectedDate));
+              }
+            }}
+          />
+        )
       )}
       {!!error && <Text style={styles.errorText}>{error}</Text>}
     </View>
@@ -3693,6 +3784,106 @@ const styles = StyleSheet.create({
     color: colors.textPrimary,
     fontSize: fontSizes.body,
     fontWeight: fontWeights.semibold,
+  },
+  dateModalOverlay: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: colors.overlay,
+    padding: spacing.md,
+  },
+  datePickerCard: {
+    width: '100%',
+    maxWidth: 420,
+    borderRadius: radii.card,
+    borderWidth: 1,
+    borderColor: colors.employeeEdit.border,
+    backgroundColor: colors.employeeEdit.surface,
+    padding: spacing.lg,
+    ...shadows.modal,
+  },
+  datePickerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.md,
+    marginBottom: spacing.md,
+  },
+  datePickerTitleRow: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+  },
+  datePickerIconBadge: {
+    width: 38,
+    height: 38,
+    borderRadius: radii.lg,
+    backgroundColor: colors.employeeEdit.secondaryAction,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  datePickerTitleWrap: {
+    flex: 1,
+    minWidth: 0,
+  },
+  datePickerTitle: {
+    color: colors.textPrimary,
+    fontSize: fontSizes.headerTitle,
+    fontWeight: fontWeights.extraBold,
+  },
+  datePickerSubtitle: {
+    marginTop: 2,
+    color: colors.primary,
+    fontSize: fontSizes.base,
+    fontWeight: fontWeights.semibold,
+  },
+  datePickerWheelWrap: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radii.xl,
+    borderWidth: 1,
+    borderColor: colors.employeeEdit.inputBorder,
+    backgroundColor: colors.employeeEdit.inputBackground,
+    overflow: 'hidden',
+  },
+  datePickerWheel: {
+    height: 196,
+  },
+  datePickerActions: {
+    flexDirection: 'row',
+    gap: spacing.md,
+    marginTop: spacing.md,
+  },
+  datePickerCancelButton: {
+    flex: 1,
+    minHeight: sizes.buttonHeightSmall,
+    borderRadius: radii.xl,
+    borderWidth: 1,
+    borderColor: colors.employeeEdit.border,
+    backgroundColor: colors.employeeEdit.secondaryAction,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  datePickerDoneButton: {
+    flex: 1,
+    minHeight: sizes.buttonHeightSmall,
+    borderRadius: radii.xl,
+    backgroundColor: colors.employeeEdit.primaryAction,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...shadows.primary,
+  },
+  datePickerCancelText: {
+    color: colors.primary,
+    fontSize: fontSizes.body,
+    fontWeight: fontWeights.bold,
+  },
+  datePickerDoneText: {
+    color: colors.white,
+    fontSize: fontSizes.body,
+    fontWeight: fontWeights.extraBold,
   },
   placeholderText: {
     color: colors.placeholder,

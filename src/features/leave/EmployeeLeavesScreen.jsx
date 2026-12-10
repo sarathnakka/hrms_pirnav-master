@@ -39,6 +39,7 @@ import {
 } from './leaveApi';
 
 const LEAVE_TYPES = [
+  { label: 'Select Leave Type', value: '' },
   { label: 'Casual Leave', value: 'Casual' },
   { label: 'Sick Leave', value: 'Sick' },
   { label: 'Earned Leave', value: 'Earned' },
@@ -47,7 +48,7 @@ const LEAVE_TYPES = [
 const LEAVE_PAGE_SIZE = 5;
 
 const EMPTY_FORM = {
-  leaveType: 'Casual',
+  leaveType: '',
   fromDate: '',
   toDate: '',
   reason: '',
@@ -79,6 +80,30 @@ function getLeaveRecordId(leave) {
   if (value === null || value === undefined) return null;
   if (typeof value === 'string' && !value.trim()) return null;
   return value;
+}
+
+function toLocalDateOnly(date) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+}
+
+function getStartOfToday() {
+  return toLocalDateOnly(new Date());
+}
+
+function getMinimumPickerDate(field, fromDateValue) {
+  if (field === 'toDate') {
+    return parseLocalDate(fromDateValue) || undefined;
+  }
+  return undefined;
+}
+
+function getInitialPickerDate(field, currentForm) {
+  const minDate = getMinimumPickerDate(field, currentForm?.fromDate);
+  const existing = parseLocalDate(currentForm?.[field]);
+  if (existing) {
+    return minDate && existing < minDate ? minDate : existing;
+  }
+  return minDate || getStartOfToday();
 }
 
 function parseLocalDate(value) {
@@ -359,6 +384,7 @@ export default function EmployeeLeavesScreen() {
   });
   const [errors, setErrors] = useState({ leaves: '', wfh: '' });
   const [pickerField, setPickerField] = useState(null);
+  const [iosPickerDate, setIosPickerDate] = useState(() => getStartOfToday());
   const [typePickerVisible, setTypePickerVisible] = useState(false);
 
   const isNarrow = width < 350;
@@ -491,7 +517,12 @@ export default function EmployeeLeavesScreen() {
   }, []);
 
   const updateForm = (key, value) => {
-    setForm((current) => ({ ...current, [key]: value }));
+    setForm((current) => {
+      if (key === 'leaveType' && !value) {
+        return { ...current, leaveType: '', fromDate: '', toDate: '' };
+      }
+      return { ...current, [key]: value };
+    });
   };
 
   const validateForm = () => {
@@ -724,28 +755,68 @@ export default function EmployeeLeavesScreen() {
     );
   };
 
+  const applyDateSelection = (field, selectedDate) => {
+    const minDate = getMinimumPickerDate(field, form.fromDate);
+    const normalized = toLocalDateOnly(selectedDate);
+    const clamped = minDate && normalized < minDate ? minDate : normalized;
+    const formatted = formatDateForApi(clamped);
+
+    setForm((current) => {
+      if (!current.leaveType) {
+        return { ...current, fromDate: '', toDate: '' };
+      }
+      const next = { ...current, [field]: formatted };
+      if (field === 'fromDate' && current.toDate) {
+        const nextFrom = parseLocalDate(formatted);
+        const currentTo = parseLocalDate(current.toDate);
+        if (nextFrom && currentTo && currentTo < nextFrom) {
+          next.toDate = '';
+        }
+      }
+      return next;
+    });
+  };
+
   const showDatePicker = (field) => {
     Keyboard.dismiss();
+    if (!form.leaveType) {
+      Alert.alert('Select leave type', 'Please select a leave type first.');
+      return;
+    }
+    const minDate = getMinimumPickerDate(field, form.fromDate);
+    const initialDate = getInitialPickerDate(field, form);
+
     if (Platform.OS === 'android') {
       DateTimePickerAndroid.open({
-        value: parseLocalDate(form[field]) || new Date(),
+        value: initialDate,
         mode: 'date',
+        ...(minDate ? { minimumDate: minDate } : {}),
         onChange: (event, selectedDate) => {
           if (event?.type === 'set' && selectedDate) {
-            updateForm(field, formatDateForApi(selectedDate));
+            applyDateSelection(field, selectedDate);
           }
         },
       });
       return;
     }
+    setIosPickerDate(initialDate);
     setPickerField(field);
   };
 
   const handleIosDateChange = (event, selectedDate) => {
     if (event?.type === 'dismissed') return;
     if (selectedDate && pickerField) {
-      updateForm(pickerField, formatDateForApi(selectedDate));
+      const minDate = getMinimumPickerDate(pickerField, form.fromDate);
+      const normalized = toLocalDateOnly(selectedDate);
+      setIosPickerDate(minDate && normalized < minDate ? minDate : normalized);
     }
+  };
+
+  const confirmIosDatePicker = () => {
+    if (pickerField) {
+      applyDateSelection(pickerField, iosPickerDate);
+    }
+    setPickerField(null);
   };
 
   const renderForm = () => (
@@ -760,7 +831,9 @@ export default function EmployeeLeavesScreen() {
         accessibilityRole="button"
         accessibilityLabel="Select leave type"
       >
-        <Text style={styles.fieldValue}>{selectedLeaveType.label}</Text>
+        <Text style={[styles.fieldValue, !form.leaveType && styles.placeholderText]}>
+          {selectedLeaveType.label}
+        </Text>
         <Ionicons name="chevron-down" size={18} color={colors.primary} />
       </TouchableOpacity>
 
@@ -809,7 +882,7 @@ export default function EmployeeLeavesScreen() {
       />
 
       <Text style={styles.fieldLabel}>Attachments (Optional)</Text>
-      <View style={styles.attachmentActions}>
+      <View style={[styles.attachmentActions, isNarrow && styles.attachmentActionsStack]}>
         <TouchableOpacity style={styles.attachmentAction} onPress={pickAttachment} disabled={loading.submitting || fileBusy} accessibilityRole="button" accessibilityLabel="Upload attachment from device">
           <Ionicons name="cloud-upload-outline" size={18} color={colors.primary} />
           <Text style={styles.attachmentActionText}>Upload from Device</Text>
@@ -1135,27 +1208,73 @@ export default function EmployeeLeavesScreen() {
           visible={Boolean(pickerField)}
           transparent
           animationType="fade"
+          statusBarTranslucent
           onRequestClose={() => setPickerField(null)}
         >
-          <View style={styles.modalOverlay}>
-            <View style={styles.datePickerWrap}>
-              {pickerField && (
-                <DateTimePicker
-                  value={parseLocalDate(form[pickerField]) || new Date()}
-                  mode="date"
-                  display="spinner"
-                  onChange={handleIosDateChange}
-                />
-              )}
-              <TouchableOpacity
-                style={styles.dateDoneButton}
-                onPress={() => setPickerField(null)}
-                activeOpacity={0.78}
-                accessibilityRole="button"
-                accessibilityLabel="Done selecting date"
-              >
-                <Text style={styles.dateDoneText}>Done</Text>
-              </TouchableOpacity>
+          <View style={styles.dateModalOverlay}>
+            <TouchableOpacity
+              style={StyleSheet.absoluteFill}
+              activeOpacity={1}
+              onPress={() => setPickerField(null)}
+              accessibilityRole="button"
+              accessibilityLabel="Close date picker"
+            />
+            <View style={styles.datePickerCard}>
+              <View style={styles.datePickerHeader}>
+                <View style={styles.datePickerTitleRow}>
+                  <View style={styles.datePickerIconBadge}>
+                    <Ionicons name="calendar-outline" size={18} color={colors.primary} />
+                  </View>
+                  <View style={styles.datePickerTitleWrap}>
+                    <Text style={styles.datePickerTitle}>
+                      {pickerField === 'toDate' ? 'To Date' : 'From Date'}
+                    </Text>
+                    <Text style={styles.datePickerSubtitle}>
+                      {formatDateForDisplay(iosPickerDate)}
+                    </Text>
+                  </View>
+                </View>
+                <TouchableOpacity
+                  style={styles.datePickerCloseButton}
+                  onPress={() => setPickerField(null)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Close date picker"
+                >
+                  <Ionicons name="close" size={20} color={colors.textSecondary} />
+                </TouchableOpacity>
+              </View>
+              <View style={styles.datePickerWheelWrap}>
+                {pickerField && (
+                  <DateTimePicker
+                    value={iosPickerDate}
+                    mode="date"
+                    display="spinner"
+                    style={styles.datePickerWheel}
+                    minimumDate={getMinimumPickerDate(pickerField, form.fromDate)}
+                    onChange={handleIosDateChange}
+                  />
+                )}
+              </View>
+              <View style={styles.datePickerActions}>
+                <TouchableOpacity
+                  style={styles.datePickerCancelButton}
+                  onPress={() => setPickerField(null)}
+                  activeOpacity={0.78}
+                  accessibilityRole="button"
+                  accessibilityLabel="Cancel date selection"
+                >
+                  <Text style={styles.datePickerCancelText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.datePickerDoneButton}
+                  onPress={confirmIosDatePicker}
+                  activeOpacity={0.84}
+                  accessibilityRole="button"
+                  accessibilityLabel="Done selecting date"
+                >
+                  <Text style={styles.datePickerDoneText}>Done</Text>
+                </TouchableOpacity>
+              </View>
             </View>
           </View>
         </Modal>
@@ -1168,7 +1287,7 @@ export default function EmployeeLeavesScreen() {
           <View style={[styles.photoPreviewCard, { width: requestDetailsModalWidth }]}>
             <Text style={styles.detailsTitle}>Review Photo</Text>
             {!!capturedPhoto && <Image source={{ uri: capturedPhoto.uri }} style={styles.photoPreviewImage} resizeMode="contain" />}
-            <View style={styles.attachmentActions}>
+            <View style={[styles.attachmentActions, isNarrow && styles.attachmentActionsStack]}>
               <TouchableOpacity style={styles.attachmentAction} onPress={() => { setCapturedPhoto(null); setTimeout(captureAttachment, 300); }} accessibilityRole="button" accessibilityLabel="Retake photo">
                 <Ionicons name="camera-reverse-outline" size={18} color={colors.primary} />
                 <Text style={styles.attachmentActionText}>Retake</Text>
@@ -1202,6 +1321,10 @@ export default function EmployeeLeavesScreen() {
                   style={[styles.typeOption, isSelected && styles.typeOptionSelected]}
                   onPress={() => {
                     updateForm('leaveType', item.value);
+                    if (!item.value) {
+                      setPickerField(null);
+                      setIosPickerDate(getStartOfToday());
+                    }
                     setTypePickerVisible(false);
                   }}
                   activeOpacity={0.78}
@@ -1291,25 +1414,111 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
   },
-  datePickerWrap: {
+  dateModalOverlay: {
+    flex: 1,
+    backgroundColor: colors.overlay,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: spacing.md,
+  },
+  datePickerCard: {
     width: '100%',
     maxWidth: 420,
-    alignSelf: 'center',
+    borderRadius: radii.card,
+    borderWidth: 1,
+    borderColor: colors.leave.formBorder,
+    backgroundColor: colors.surface,
+    padding: spacing.lg,
+    ...shadows.modal,
+  },
+  datePickerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.md,
+    marginBottom: spacing.md,
+  },
+  datePickerTitleRow: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+  },
+  datePickerIconBadge: {
+    width: 38,
+    height: 38,
+    borderRadius: radii.lg,
+    backgroundColor: colors.tealTintSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  datePickerTitleWrap: {
+    flex: 1,
+    minWidth: 0,
+  },
+  datePickerTitle: {
+    color: colors.textPrimary,
+    fontSize: fontSizes.headerTitle,
+    fontWeight: fontWeights.extraBold,
+  },
+  datePickerSubtitle: {
+    marginTop: 2,
+    color: colors.primary,
+    fontSize: fontSizes.base,
+    fontWeight: fontWeights.semibold,
+  },
+  datePickerCloseButton: {
+    width: sizes.minTouchTarget,
+    height: sizes.minTouchTarget,
+    borderRadius: radii.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.tealTintSoft,
+  },
+  datePickerWheelWrap: {
+    alignItems: 'center',
+    justifyContent: 'center',
     borderRadius: radii.xl,
     borderWidth: 1,
     borderColor: colors.leave.fieldBorder,
-    backgroundColor: colors.surface,
+    backgroundColor: colors.leave.fieldBackground,
     overflow: 'hidden',
   },
-  dateDoneButton: {
-    minHeight: sizes.minTouchTarget,
+  datePickerWheel: {
+    height: 196,
+  },
+  datePickerActions: {
+    flexDirection: 'row',
+    gap: spacing.md,
+    marginTop: spacing.md,
+  },
+  datePickerCancelButton: {
+    flex: 1,
+    minHeight: sizes.buttonHeightSmall,
+    borderRadius: radii.xl,
+    borderWidth: 1,
+    borderColor: colors.leave.formBorder,
+    backgroundColor: colors.tealTintSoft,
     alignItems: 'center',
     justifyContent: 'center',
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
   },
-  dateDoneText: {
+  datePickerDoneButton: {
+    flex: 1,
+    minHeight: sizes.buttonHeightSmall,
+    borderRadius: radii.xl,
+    backgroundColor: colors.leave.submitButton,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...shadows.primary,
+  },
+  datePickerCancelText: {
     color: colors.primary,
+    fontSize: fontSizes.body,
+    fontWeight: fontWeights.bold,
+  },
+  datePickerDoneText: {
+    color: colors.white,
     fontSize: fontSizes.body,
     fontWeight: fontWeights.extraBold,
   },
@@ -1328,24 +1537,32 @@ const styles = StyleSheet.create({
   attachmentActions: {
     flexDirection: 'row',
     flexWrap: 'wrap',
+    justifyContent: 'space-between',
     gap: spacing.sm,
     marginTop: spacing.sm,
   },
+  attachmentActionsStack: {
+    flexDirection: 'column',
+  },
   attachmentAction: {
+    flexGrow: 1,
     minHeight: sizes.minTouchTarget,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: spacing.xs,
     borderWidth: 1,
     borderColor: colors.leave.fieldBorder,
     borderRadius: radii.lg,
-    paddingHorizontal: spacing.md,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.sm,
     backgroundColor: colors.leave.fieldBackground,
   },
   attachmentActionText: {
     color: colors.primary,
     fontSize: fontSizes.base,
     fontWeight: fontWeights.semibold,
+    textAlign: 'center',
   },
   attachmentHint: {
     color: colors.textSecondary,

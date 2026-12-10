@@ -31,7 +31,7 @@ export const radii = {
   compactCard: 18,
   dashboardCard: 18,
   dashboardMetric: 16,
-  tabBar: 28,
+  tabBar: 34,
 };
 
 export const sizes = {
