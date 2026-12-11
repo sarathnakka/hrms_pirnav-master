@@ -59,6 +59,7 @@ async function request(
     requiresAuth = true,
     isPublic = false,
     onLifecycleEvent,
+    authSession,
   } = {}
 ) {
   const emitLifecycleEvent = (stage, details = {}) => {
@@ -73,7 +74,9 @@ async function request(
   const shouldValidateSession = Boolean(token) && requiresAuth !== false && !skipAuth && !isPublic;
 
   if (shouldValidateSession) {
-    const session = await getUserSession();
+    const session = authSession?.token === token
+      ? authSession
+      : await getUserSession();
 
     if (!session.token || isSessionExpired(session)) {
       emitLifecycleEvent('SESSION_PRECHECK_REJECTED');

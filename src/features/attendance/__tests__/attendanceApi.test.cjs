@@ -64,6 +64,7 @@ test('builds exact check-in multipart fields without Accuracy or manual headers'
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0], '/api/Attendance/checkin');
   assert.equal(calls[0][2].token, 'test-token');
+  assert.equal(calls[0][2].authSession.token, 'test-token');
   assert.equal(calls[0][2].timeout, 45000);
   assert.equal(calls[0][2].headers, undefined);
   assert.strictEqual(calls[0][2].onLifecycleEvent, onLifecycleEvent);
@@ -94,6 +95,7 @@ test('checkout includes the same binary selfie and optional location reason', as
 
   assert.equal(result.success, true);
   assert.equal(calls[0][0], '/api/Attendance/checkout');
+  assert.equal(calls[0][2].authSession.token, 'test-token');
   assert.deepEqual(calls[0][1].entries.map(([name]) => name), [
     'Selfie',
     'Latitude',
@@ -101,6 +103,19 @@ test('checkout includes the same binary selfie and optional location reason', as
     'LocationChangeReason',
   ]);
   assert.strictEqual(calls[0][1].entries[0][1].uri, selfie.uri);
+});
+
+test('uses the backend verification ticket in both attendance fields', () => {
+  const api = loadAttendanceApi(async () => ({}));
+  const form = api.buildAttendanceFormData({
+    selfie,
+    latitude: 17.4,
+    longitude: 78.3,
+    verificationId: 'verification-guid',
+  });
+
+  assert.equal(form.entries.find(([name]) => name === 'VerificationId')[1], 'verification-guid');
+  assert.equal(form.entries.find(([name]) => name === 'LivenessVerificationToken')[1], 'verification-guid');
 });
 
 test('rejects multipart construction when selfie or coordinates are missing', () => {

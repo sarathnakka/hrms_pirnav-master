@@ -63,6 +63,23 @@ test('prefetch checks existing permission without prompting or alerting', async 
   assert.equal(alerts.length, 0);
 });
 
+test('permission is requested only through the explicit permission helper', async () => {
+  let requested = 0;
+  const { api } = loadLocationService({
+    requestForegroundPermissionsAsync: async () => {
+      requested += 1;
+      return { status: 'granted', canAskAgain: true };
+    },
+  });
+
+  const status = await api.getLocationPermissionStatus();
+  assert.equal(status.status, 'granted');
+  assert.equal(requested, 0);
+  const permission = await api.requestLocationPermission();
+  assert.equal(permission.status, 'granted');
+  assert.equal(requested, 1);
+});
+
 test('returns accurate coordinates without waiting indefinitely for optional address', async () => {
   const stages = [];
   let geocodeCompleted = false;
@@ -82,6 +99,11 @@ test('returns accurate coordinates without waiting indefinitely for optional add
   assert.equal(result.location.address, '');
   assert.equal(geocodeCompleted, false);
   assert.ok(stages.includes('permission-result'));
+  assert.ok(stages.includes('location-permission-start'));
+  assert.ok(stages.includes('location-permission-end'));
+  assert.ok(stages.includes('gps-start'));
+  assert.ok(stages.includes('gps-end'));
+  assert.ok(stages.includes('reverse-geocode-start'));
   assert.ok(stages.includes('gps-fix'));
 });
 
