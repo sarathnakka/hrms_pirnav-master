@@ -26,6 +26,14 @@ function emitLocationStage(onStage, stage, details = {}) {
   }
 }
 
+export async function getLocationPermissionStatus() {
+  return Location.getForegroundPermissionsAsync();
+}
+
+export async function requestLocationPermission() {
+  return Location.requestForegroundPermissionsAsync();
+}
+
 async function resolveWithin(promise, waitMs) {
   if (!Number.isFinite(waitMs)) return promise;
 
@@ -49,11 +57,19 @@ export async function getCurrentLocation({
   onStage,
 } = {}) {
   try {
+    const permissionStartedAt = Date.now();
+    emitLocationStage(onStage, 'location-permission-start');
     const permissionResult = requestPermission
-      ? await Location.requestForegroundPermissionsAsync()
-      : await Location.getForegroundPermissionsAsync();
+      ? await requestLocationPermission()
+      : await getLocationPermissionStatus();
     const { status } = permissionResult;
-    emitLocationStage(onStage, 'permission-result', { granted: status === 'granted' });
+    const permissionDetails = {
+      granted: status === 'granted',
+      permissionResult: status,
+      durationMs: Date.now() - permissionStartedAt,
+    };
+    emitLocationStage(onStage, 'location-permission-end', permissionDetails);
+    emitLocationStage(onStage, 'permission-result', permissionDetails);
 
     if (status !== 'granted') {
       if (showAlerts) {
@@ -70,6 +86,7 @@ export async function getCurrentLocation({
     }
 
     const gpsStartedAt = Date.now();
+    emitLocationStage(onStage, 'gps-start');
     const locationData = await Location.getCurrentPositionAsync({
       accuracy: Location.Accuracy.High,
     });
@@ -83,10 +100,12 @@ export async function getCurrentLocation({
 
     const { latitude, longitude, accuracy } = locationData.coords;
     const capturedAt = Date.now();
-    emitLocationStage(onStage, 'gps-fix', {
+    const gpsDetails = {
       durationMs: capturedAt - gpsStartedAt,
       accuracyAccepted: !accuracy || accuracy <= 200,
-    });
+    };
+    emitLocationStage(onStage, 'gps-end', gpsDetails);
+    emitLocationStage(onStage, 'gps-fix', gpsDetails);
 
     // Check accuracy threshold (>200 meters warning)
     if (accuracy && accuracy > 200) {
@@ -100,23 +119,28 @@ export async function getCurrentLocation({
     }
 
     const geocodeStartedAt = Date.now();
+    emitLocationStage(onStage, 'reverse-geocode-start');
     let geocodeSettled = false;
     const addressPromise = Location.reverseGeocodeAsync({ latitude, longitude })
       .then((places) => {
         geocodeSettled = true;
         const address = formatAddress(places?.[0]);
-        emitLocationStage(onStage, 'reverse-geocode', {
+        const details = {
           durationMs: Date.now() - geocodeStartedAt,
           addressAvailable: Boolean(address),
-        });
+        };
+        emitLocationStage(onStage, 'reverse-geocode-end', details);
+        emitLocationStage(onStage, 'reverse-geocode', details);
         return address;
       })
       .catch(() => {
         geocodeSettled = true;
-        emitLocationStage(onStage, 'reverse-geocode', {
+        const details = {
           durationMs: Date.now() - geocodeStartedAt,
           addressAvailable: false,
-        });
+        };
+        emitLocationStage(onStage, 'reverse-geocode-end', details);
+        emitLocationStage(onStage, 'reverse-geocode', details);
         return '';
       });
     const address = await resolveWithin(addressPromise, addressWaitMs);

@@ -1,0 +1,55 @@
+diff --git a/node_modules/expo-video/android/build.gradle b/node_modules/expo-video/android/build.gradle
+index f17d2d4..d2f24a1 100644
+--- a/node_modules/expo-video/android/build.gradle
++++ b/node_modules/expo-video/android/build.gradle
+@@ -18,7 +18,7 @@ dependencies {
+   implementation 'com.facebook.react:react-android'
+
+   // Remember to keep this in sync with the version in `expo-audio`
+-  def androidxMedia3Version = "1.8.0"
++  def androidxMedia3Version = "1.9.0"
+   implementation "androidx.media3:media3-session:${androidxMedia3Version}"
+   implementation "androidx.media3:media3-exoplayer:${androidxMedia3Version}"
+   implementation "androidx.media3:media3-exoplayer-dash:${androidxMedia3Version}"
+diff --git a/node_modules/expo-video/android/src/main/java/expo/modules/video/player/DefaultLoadControl.java b/node_modules/expo-video/android/src/main/java/expo/modules/video/player/DefaultLoadControl.java
+index 9ac55d6..e2e2b76 100644
+--- a/node_modules/expo-video/android/src/main/java/expo/modules/video/player/DefaultLoadControl.java
++++ b/node_modules/expo-video/android/src/main/java/expo/modules/video/player/DefaultLoadControl.java
+@@ -389,7 +389,7 @@ public class DefaultLoadControl implements LoadControl {
+   }
+
+   @Override
+-  public Allocator getAllocator() {
++  public Allocator getAllocator(PlayerId playerId) {
+     return allocator;
+   }
+
+@@ -449,7 +449,7 @@ public class DefaultLoadControl implements LoadControl {
+
+   @Override
+   public boolean shouldContinuePreloading(
+-    Timeline timeline, MediaPeriodId mediaPeriodId, long bufferedDurationUs) {
++    PlayerId playerId, Timeline timeline, MediaPeriodId mediaPeriodId, long bufferedDurationUs) {
+     for (PlayerLoadingState playerLoadingState : loadingStates.values()) {
+       if (playerLoadingState.isLoading) {
+         return false;
+diff --git a/node_modules/expo-video/android/src/main/java/expo/modules/video/player/VideoPlayerLoadControl.kt b/node_modules/expo-video/android/src/main/java/expo/modules/video/player/VideoPlayerLoadControl.kt
+index 4ffe72b..a6cb9cc 100644
+--- a/node_modules/expo-video/android/src/main/java/expo/modules/video/player/VideoPlayerLoadControl.kt
++++ b/node_modules/expo-video/android/src/main/java/expo/modules/video/player/VideoPlayerLoadControl.kt
+@@ -3,6 +3,8 @@ package expo.modules.video.player
+ import androidx.media3.common.C
+ import androidx.media3.common.util.UnstableApi
+ import androidx.media3.common.util.Util
++import androidx.media3.exoplayer.analytics.PlayerId
++import androidx.media3.exoplayer.upstream.Allocator
+ import expo.modules.video.records.BufferOptions
+
+ @UnstableApi
+@@ -54,4 +56,6 @@ class VideoPlayerLoadControl : DefaultLoadControl() {
+
+     updateAllocator()
+   }
++
++  override fun getAllocator(playerId: PlayerId): Allocator = super.getAllocator(playerId)
+ }
