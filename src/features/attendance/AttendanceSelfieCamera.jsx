@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Image, Linking, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, AppState, Image, Linking, Modal, Platform, StatusBar, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CommonResolutions, useCameraDevice, useCameraPermission, usePhotoOutput } from 'react-native-vision-camera';
 import { Camera as FaceDetectorCamera } from 'react-native-vision-camera-face-detector';
 
@@ -69,6 +69,7 @@ export default function AttendanceSelfieCamera({ visible, type, mode = 'verifica
   const sessionRef = useRef(0);
   const selfieRef = useRef(null);
   const guideFrameRef = useRef(null);
+  const guideAreaLayoutRef = useRef(null);
   const alignmentRef = useRef(INITIAL_ALIGNMENT);
   const blinkRef = useRef(createBlinkState());
   const lastFaceResultAtRef = useRef(0);
@@ -98,6 +99,7 @@ export default function AttendanceSelfieCamera({ visible, type, mode = 'verifica
   const [isFaceReady, setIsFaceReady] = useState(false);
   const [blinkCount, setBlinkCount] = useState(0);
   const [captureStage, setCaptureStage] = useState(CAPTURE_STAGE.ALIGNING);
+  const [guideAreaLayout, setGuideAreaLayout] = useState(null);
 
   const isManual = mode === 'manual';
   const isRegistration = mode === 'registration';
@@ -574,17 +576,134 @@ export default function AttendanceSelfieCamera({ visible, type, mode = 'verifica
     onConfirm?.(selfieRef.current);
   }, [onConfirm]);
   const handleCameraLayout = useCallback((event) => {
+    if (guideAreaLayoutRef.current) return;
     const { width, height } = event.nativeEvent.layout;
-    const guideWidth = Math.min(width * 0.68, 320);
-    const guideHeight = guideWidth / 0.74;
-    guideFrameRef.current = { x: (width - guideWidth) / 2, y: (height - guideHeight) / 2, width: guideWidth, height: guideHeight };
+    const tablet = width >= 768;
+    const compact = width < 360 || height < 680;
+    const guideWidth = Math.min(width * (tablet ? 0.56 : 0.68), tablet ? 360 : 320);
+    const maxHeight = Math.max(height * 0.56, 140);
+    const guideHeight = Math.min(guideWidth / 0.74, maxHeight);
+    const clampedWidth = guideHeight * 0.74;
+    const verticalOffset = compact ? 16 : 24;
+    guideFrameRef.current = {
+      x: (width - clampedWidth) / 2,
+      y: Math.max(0, (height - guideHeight) / 2 - verticalOffset),
+      width: clampedWidth,
+      height: guideHeight,
+    };
   }, []);
+
+  const insets = useSafeAreaInsets();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const isSmallDevice = windowWidth < 360 || windowHeight < 680;
+  const isTablet = windowWidth >= 768;
+  const topInset = Math.max(
+    insets?.top || 0,
+    Platform.OS === 'android' ? StatusBar.currentHeight || 0 : 0
+  );
+  const bottomInset = insets?.bottom || 0;
+  const leftInset = insets?.left || 0;
+  const rightInset = insets?.right || 0;
+  const horizontalPadding = isSmallDevice ? spacing.lg : isTablet ? 28 : spacing.screen;
+  const topBarContentHeight = isSmallDevice ? 64 : isTablet ? 84 : 78;
+  const topBarVerticalPadding = isSmallDevice ? spacing.sm : spacing.md;
+  const bottomPanelMinHeight = isSmallDevice ? 148 : isTablet ? 210 : 188;
+  const bottomPanelVerticalPadding = isSmallDevice ? spacing.lg : spacing.xxl;
+
+  const availableGuideWidth = guideAreaLayout?.width || Math.max(windowWidth - leftInset - rightInset, 240);
+  const availableGuideHeight = guideAreaLayout?.height || Math.max(
+    windowHeight - topInset - bottomInset - topBarContentHeight - bottomPanelMinHeight,
+    200
+  );
+  const maxGuideWidth = isTablet ? 360 : 320;
+  const maxGuideHeight = Math.max(availableGuideHeight - (isSmallDevice ? spacing.lg : spacing.xxl) * 2, 140);
+  const targetGuideWidth = Math.min(availableGuideWidth * (isTablet ? 0.56 : 0.68), maxGuideWidth);
+  const guideHeight = Math.min(targetGuideWidth / 0.74, maxGuideHeight);
+  const guideWidth = guideHeight * 0.74;
+  const arcRadius = Math.round(guideWidth / 2);
+  const arcBorderWidth = isSmallDevice ? 4 : isTablet ? 6 : 5;
+
+  const handleGuideAreaLayout = useCallback((event) => {
+    const { x, y, width, height } = event.nativeEvent.layout;
+    const nextLayout = { x, y, width, height };
+    guideAreaLayoutRef.current = nextLayout;
+    setGuideAreaLayout((current) => (
+      current &&
+      Math.abs(current.x - x) < 1 &&
+      Math.abs(current.y - y) < 1 &&
+      Math.abs(current.width - width) < 1 &&
+      Math.abs(current.height - height) < 1
+    ) ? current : nextLayout);
+  }, []);
+
+  if (guideAreaLayout) {
+    guideFrameRef.current = {
+      x: guideAreaLayout.x + (guideAreaLayout.width - guideWidth) / 2,
+      y: guideAreaLayout.y + (guideAreaLayout.height - guideHeight) / 2,
+      width: guideWidth,
+      height: guideHeight,
+    };
+  }
 
   const guideColor = isFaceReady ? colors.success : colors.primaryLight;
   const instruction = isManual ? (selfie ? 'Review your selfie before submitting attendance' : 'Position your face inside the frame') : alignmentMessage;
+  const topBarStyle = [
+    styles.topBar,
+    {
+      minHeight: topBarContentHeight + topInset,
+      gap: isSmallDevice ? spacing.sm : spacing.md,
+      paddingTop: topInset + topBarVerticalPadding,
+      paddingBottom: topBarVerticalPadding,
+      paddingLeft: horizontalPadding + leftInset,
+      paddingRight: horizontalPadding + rightInset,
+    },
+  ];
+  const titleStyle = [
+    styles.title,
+    { fontSize: isSmallDevice ? fontSizes.headerTitle : isTablet ? 24 : fontSizes.title },
+  ];
+  const privacyTextStyle = [
+    styles.privacyText,
+    { fontSize: isSmallDevice ? fontSizes.xs : isTablet ? fontSizes.md : fontSizes.sm },
+  ];
+  const bottomPanelStyle = [
+    styles.bottomPanel,
+    {
+      minHeight: bottomPanelMinHeight + bottomInset,
+      gap: isSmallDevice ? spacing.sm : spacing.md,
+      paddingTop: bottomPanelVerticalPadding,
+      paddingBottom: bottomInset + bottomPanelVerticalPadding,
+      paddingLeft: horizontalPadding + leftInset,
+      paddingRight: horizontalPadding + rightInset,
+    },
+  ];
+  const instructionStyle = [
+    styles.instruction,
+    { fontSize: isSmallDevice ? fontSizes.base : isTablet ? fontSizes.button : fontSizes.body },
+  ];
+  const blinkIndicatorSize = isSmallDevice ? 26 : isTablet ? 32 : 28;
+  const captureOuterSize = isSmallDevice ? 68 : isTablet ? 84 : 76;
+  const captureInnerSize = isSmallDevice ? 52 : isTablet ? 64 : 58;
+  const permissionPanelStyle = [
+    styles.permissionPanel,
+    {
+      width: isTablet ? '70%' : '88%',
+      maxWidth: isTablet ? 480 : 440,
+      padding: isSmallDevice ? spacing.lg : spacing.screenVertical,
+      marginHorizontal: horizontalPadding,
+    },
+  ];
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={close}>
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="fullScreen"
+      statusBarTranslucent
+      navigationBarTranslucent
+      onRequestClose={close}
+    >
+      {visible ? <StatusBar barStyle="light-content" translucent backgroundColor="transparent" /> : null}
       <View style={styles.screen} onLayout={handleCameraLayout}>
         {hasPermission && device && !initializationError && !selfie ? (
           <StableFaceDetectorCamera
@@ -608,14 +727,14 @@ export default function AttendanceSelfieCamera({ visible, type, mode = 'verifica
           />
         ) : null}
         {selfie ? <Image source={{ uri: selfie.uri }} style={StyleSheet.absoluteFill} resizeMode="contain" /> : null}
-        <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
-          <View style={styles.topBar}>
+        <View style={styles.safeArea}>
+          <View style={topBarStyle}>
             <TouchableOpacity style={styles.closeButton} onPress={close} disabled={isProcessing} accessibilityRole="button" accessibilityLabel="Close face camera"><Ionicons name="close" size={24} color={colors.white} /></TouchableOpacity>
-            <View style={styles.titleCopy}><Text style={styles.title}>{title}</Text><Text style={styles.privacyText}>Center your face and blink twice.</Text></View>
+            <View style={styles.titleCopy}><Text style={titleStyle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82}>{title}</Text><Text style={privacyTextStyle} numberOfLines={2}>Center your face and blink twice.</Text></View>
             <View style={styles.closeButtonPlaceholder} />
           </View>
           {!hasPermission ? (
-            <View style={styles.permissionPanel}>
+            <View style={permissionPanelStyle}>
               <Ionicons name="camera-outline" size={36} color={colors.primary} />
               <Text style={styles.permissionTitle}>Camera access required</Text>
               <Text style={styles.permissionText}>PeopleHRSync uses the front camera for secure attendance face verification.</Text>
@@ -623,31 +742,31 @@ export default function AttendanceSelfieCamera({ visible, type, mode = 'verifica
               <TouchableOpacity style={styles.secondaryButton} onPress={close} accessibilityRole="button"><Text style={styles.secondaryButtonText}>Cancel</Text></TouchableOpacity>
             </View>
           ) : !device ? (
-            <View style={styles.permissionPanel}><Ionicons name="camera-outline" size={36} color={colors.primary} /><Text style={styles.permissionTitle}>Front camera unavailable</Text><Text style={styles.permissionText}>A front camera is required for face verification.</Text><TouchableOpacity style={styles.secondaryButton} onPress={close}><Text style={styles.secondaryButtonText}>Close</Text></TouchableOpacity></View>
+            <View style={permissionPanelStyle}><Ionicons name="camera-outline" size={36} color={colors.primary} /><Text style={styles.permissionTitle}>Front camera unavailable</Text><Text style={styles.permissionText}>A front camera is required for face verification.</Text><TouchableOpacity style={styles.secondaryButton} onPress={close}><Text style={styles.secondaryButtonText}>Close</Text></TouchableOpacity></View>
           ) : initializationError ? (
-            <View style={styles.permissionPanel}><Ionicons name="warning-outline" size={36} color={colors.warning} /><Text style={styles.permissionTitle}>Camera could not start</Text><Text style={styles.permissionText}>{initializationError}</Text><TouchableOpacity style={styles.primaryButton} onPress={() => { setInitializationError(''); resetDetection(); }}><Text style={styles.primaryButtonText}>Try Again</Text></TouchableOpacity><TouchableOpacity style={styles.secondaryButton} onPress={close}><Text style={styles.secondaryButtonText}>Close</Text></TouchableOpacity></View>
+            <View style={permissionPanelStyle}><Ionicons name="warning-outline" size={36} color={colors.warning} /><Text style={styles.permissionTitle}>Camera could not start</Text><Text style={styles.permissionText}>{initializationError}</Text><TouchableOpacity style={styles.primaryButton} onPress={() => { setInitializationError(''); resetDetection(); }}><Text style={styles.primaryButtonText}>Try Again</Text></TouchableOpacity><TouchableOpacity style={styles.secondaryButton} onPress={close}><Text style={styles.secondaryButtonText}>Close</Text></TouchableOpacity></View>
           ) : (
             <>
-              <View style={styles.guideArea} pointerEvents="none">{!selfie ? <View style={styles.faceGuide}><View style={[styles.arc, styles.arcTopLeft, { borderColor: guideColor }]} /><View style={[styles.arc, styles.arcTopRight, { borderColor: guideColor }]} /><View style={[styles.arc, styles.arcBottomLeft, { borderColor: guideColor }]} /><View style={[styles.arc, styles.arcBottomRight, { borderColor: guideColor }]} /></View> : null}</View>
-              <View style={styles.bottomPanel}>
-                <Text style={styles.instruction}>{instruction}</Text>
+              <View style={styles.guideArea} onLayout={handleGuideAreaLayout} pointerEvents="none">{!selfie ? <View style={[styles.faceGuide, { width: guideWidth, height: guideHeight }]}><View style={[styles.arc, styles.arcTopLeft, { borderColor: guideColor, borderWidth: arcBorderWidth, borderTopLeftRadius: arcRadius }]} /><View style={[styles.arc, styles.arcTopRight, { borderColor: guideColor, borderWidth: arcBorderWidth, borderTopRightRadius: arcRadius }]} /><View style={[styles.arc, styles.arcBottomLeft, { borderColor: guideColor, borderWidth: arcBorderWidth, borderBottomLeftRadius: arcRadius }]} /><View style={[styles.arc, styles.arcBottomRight, { borderColor: guideColor, borderWidth: arcBorderWidth, borderBottomRightRadius: arcRadius }]} /></View> : null}</View>
+              <View style={bottomPanelStyle}>
+                <Text style={instructionStyle}>{instruction}</Text>
                 {!isManual && !selfie ? (
                   <View style={styles.blinkProgressRow} accessibilityLabel={`${Math.min(blinkCount, REQUIRED_BLINKS)} of ${REQUIRED_BLINKS} blinks complete`}>
                     {Array.from({ length: REQUIRED_BLINKS }, (_, index) => {
                       const complete = index < blinkCount;
-                      return <View key={index} style={[styles.blinkIndicator, complete && styles.blinkIndicatorComplete]}>{complete ? <Ionicons name="checkmark" size={15} color={colors.white} /> : <Text style={styles.blinkIndicatorText}>{index + 1}</Text>}</View>;
+                      return <View key={index} style={[styles.blinkIndicator, { width: blinkIndicatorSize, height: blinkIndicatorSize }, complete && styles.blinkIndicatorComplete]}>{complete ? <Ionicons name="checkmark" size={15} color={colors.white} /> : <Text style={styles.blinkIndicatorText}>{index + 1}</Text>}</View>;
                     })}
-                    <Text style={styles.blinkProgress}>{Math.min(blinkCount, REQUIRED_BLINKS)} / {REQUIRED_BLINKS} blinks</Text>
+                    <Text style={[styles.blinkProgress, isSmallDevice && { fontSize: fontSizes.md }]}>{Math.min(blinkCount, REQUIRED_BLINKS)} / {REQUIRED_BLINKS} blinks</Text>
                   </View>
                 ) : null}
                 {!!error && <Text style={styles.errorText}>{error}</Text>}
                 {isProcessing || isCapturing ? <ActivityIndicator color={colors.white} size="large" /> : null}
                 {!isManual && captureStage === CAPTURE_STAGE.ERROR ? <View style={styles.errorActions}><TouchableOpacity style={styles.retryButton} onPress={retryBiometric}><Text style={styles.retryButtonText}>Retry</Text></TouchableOpacity><TouchableOpacity style={styles.cancelTextButton} onPress={close}><Text style={styles.cancelText}>Cancel</Text></TouchableOpacity></View> : null}
-                {isManual && selfie ? <View style={styles.reviewActions}><TouchableOpacity style={styles.retakeButton} onPress={retake}><Text style={styles.retakeText}>Retake</Text></TouchableOpacity><TouchableOpacity style={styles.continueButton} onPress={confirmManual}><Text style={styles.continueText}>Continue</Text></TouchableOpacity></View> : isManual ? <TouchableOpacity style={[styles.captureOuter, (!isCameraReady || isCapturing) && styles.captureDisabled]} onPress={captureManual} disabled={!isCameraReady || isCapturing} accessibilityRole="button" accessibilityLabel="Capture attendance selfie"><View style={styles.captureInner} /></TouchableOpacity> : null}
+                {isManual && selfie ? <View style={[styles.reviewActions, isTablet && { maxWidth: 480 }]}><TouchableOpacity style={styles.retakeButton} onPress={retake}><Text style={styles.retakeText}>Retake</Text></TouchableOpacity><TouchableOpacity style={styles.continueButton} onPress={confirmManual}><Text style={styles.continueText}>Continue</Text></TouchableOpacity></View> : isManual ? <TouchableOpacity style={[styles.captureOuter, { width: captureOuterSize, height: captureOuterSize }, (!isCameraReady || isCapturing) && styles.captureDisabled]} onPress={captureManual} disabled={!isCameraReady || isCapturing} accessibilityRole="button" accessibilityLabel="Capture attendance selfie"><View style={[styles.captureInner, { width: captureInnerSize, height: captureInnerSize }]} /></TouchableOpacity> : null}
               </View>
             </>
           )}
-        </SafeAreaView>
+        </View>
       </View>
     </Modal>
   );
@@ -658,7 +777,7 @@ const styles = StyleSheet.create({
   topBar: { minHeight: 78, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.screen, paddingVertical: spacing.md, backgroundColor: 'rgba(15, 23, 42, 0.76)' },
   closeButton: { width: sizes.minTouchTarget, height: sizes.minTouchTarget, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill, backgroundColor: 'rgba(255,255,255,0.14)' }, closeButtonPlaceholder: { width: sizes.minTouchTarget },
   titleCopy: { flex: 1, minWidth: 0, alignItems: 'center' }, title: { color: colors.white, fontSize: fontSizes.title, fontWeight: fontWeights.extraBold, textAlign: 'center' }, privacyText: { marginTop: spacing.xs, color: colors.transparentWhite, fontSize: fontSizes.sm, fontWeight: fontWeights.medium, textAlign: 'center' },
-  guideArea: { flex: 1, alignItems: 'center', justifyContent: 'center' }, faceGuide: { width: '68%', maxWidth: 320, aspectRatio: 0.74 }, arc: { position: 'absolute', width: '48%', height: '48%', borderWidth: 5 },
+  guideArea: { flex: 1, alignItems: 'center', justifyContent: 'center' }, faceGuide: { position: 'relative' }, arc: { position: 'absolute', width: '48%', height: '48%', borderWidth: 5 },
   arcTopLeft: { top: 0, left: 0, borderRightWidth: 0, borderBottomWidth: 0, borderTopLeftRadius: 180 }, arcTopRight: { top: 0, right: 0, borderLeftWidth: 0, borderBottomWidth: 0, borderTopRightRadius: 180 }, arcBottomLeft: { bottom: 0, left: 0, borderRightWidth: 0, borderTopWidth: 0, borderBottomLeftRadius: 180 }, arcBottomRight: { bottom: 0, right: 0, borderLeftWidth: 0, borderTopWidth: 0, borderBottomRightRadius: 180 },
   bottomPanel: { minHeight: 188, alignItems: 'center', justifyContent: 'center', gap: spacing.md, paddingHorizontal: spacing.screen, paddingVertical: spacing.xxl, backgroundColor: 'rgba(15, 23, 42, 0.82)' }, instruction: { color: colors.white, fontSize: fontSizes.body, fontWeight: fontWeights.bold, textAlign: 'center' }, blinkProgressRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.sm }, blinkIndicator: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill, borderWidth: 1.5, borderColor: colors.primaryLight, backgroundColor: 'rgba(255,255,255,0.1)' }, blinkIndicatorComplete: { borderColor: colors.success, backgroundColor: colors.success }, blinkIndicatorText: { color: colors.primaryLight, fontSize: fontSizes.sm, fontWeight: fontWeights.extraBold }, blinkProgress: { marginLeft: spacing.xs, color: colors.primaryLight, fontSize: fontSizes.base, fontWeight: fontWeights.extraBold }, errorText: { color: colors.dangerBorder, fontSize: fontSizes.base, fontWeight: fontWeights.semibold, textAlign: 'center' }, errorActions: { flexDirection: 'row', alignItems: 'center', gap: spacing.md }, retryButton: { minHeight: sizes.buttonHeight, justifyContent: 'center', paddingHorizontal: spacing.xxl, borderRadius: radii.xl, backgroundColor: colors.primary }, retryButtonText: { color: colors.white, fontSize: fontSizes.body, fontWeight: fontWeights.extraBold }, cancelTextButton: { minHeight: sizes.minTouchTarget, justifyContent: 'center', paddingHorizontal: spacing.lg }, cancelText: { color: colors.white, fontSize: fontSizes.body, fontWeight: fontWeights.bold },
   captureOuter: { width: 76, height: 76, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill, borderWidth: 4, borderColor: colors.white, backgroundColor: 'rgba(255,255,255,0.25)' }, captureInner: { width: 58, height: 58, borderRadius: radii.pill, backgroundColor: colors.white }, captureDisabled: { opacity: 0.55 },

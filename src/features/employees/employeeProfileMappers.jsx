@@ -470,15 +470,53 @@ export function educationPayload(list, employeeId) {
     }));
 }
 
+export function addDaysToDate(value, days = 1) {
+  const parsed = dateOnly(value);
+  if (!parsed) return undefined;
+  const date = new Date(`${parsed}T00:00:00`);
+  if (Number.isNaN(date.getTime())) return undefined;
+  date.setDate(date.getDate() + days);
+  return date;
+}
+
 export function experienceYears(fromDate, toDate) {
   const from = dateOnly(fromDate);
   const to = dateOnly(toDate);
   if (!from || !to) return 0;
   const start = new Date(`${from}T00:00:00`);
   const end = new Date(`${to}T00:00:00`);
-  if (end < start) return 0;
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start) return 0;
   const years = (end.getTime() - start.getTime()) / (365.25 * 24 * 60 * 60 * 1000);
-  return Math.round(years * 10) / 10;
+  return Math.max(0.01, Math.round(years * 100) / 100);
+}
+
+export function formatExperienceDuration(fromDate, toDate) {
+  const from = dateOnly(fromDate);
+  const to = dateOnly(toDate);
+  if (!from || !to) return '';
+  const start = new Date(`${from}T00:00:00`);
+  const end = new Date(`${to}T00:00:00`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start) return '';
+
+  let years = end.getFullYear() - start.getFullYear();
+  let months = end.getMonth() - start.getMonth();
+  let days = end.getDate() - start.getDate();
+
+  if (days < 0) {
+    months -= 1;
+    const prevMonthEnd = new Date(end.getFullYear(), end.getMonth(), 0);
+    days += prevMonthEnd.getDate();
+  }
+  if (months < 0) {
+    years -= 1;
+    months += 12;
+  }
+
+  const parts = [];
+  if (years > 0) parts.push(`${years} ${years === 1 ? 'year' : 'years'}`);
+  if (months > 0) parts.push(`${months} ${months === 1 ? 'month' : 'months'}`);
+  if (days > 0) parts.push(`${days} ${days === 1 ? 'day' : 'days'}`);
+  return parts.join(' ');
 }
 
 export function experiencePayload(list, employeeId) {

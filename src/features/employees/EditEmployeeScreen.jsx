@@ -44,14 +44,15 @@ import {
   MARITAL_OPTIONS,
   QUALIFICATION_OPTIONS,
   STEPS,
+  addDaysToDate,
   buildBankPayload,
   buildPersonalPayload,
   buildSalaryPayload,
   dateOnly,
   educationPayload,
   experiencePayload,
-  experienceYears,
   formatDisplayDate,
+  formatExperienceDuration,
   formatFileSize,
   formatFileSizeMB,
   maskLastFour,
@@ -597,7 +598,7 @@ function SelectionField({ label, value, options, onChange, error, placeholder = 
         accessibilityState={{ disabled }}
         accessibilityLabel={`${label}. ${selected?.label || placeholder}`}
       >
-        <Text style={[styles.selectFieldText, disabled && selected && styles.readOnlyValue, !selected && styles.placeholderText]} numberOfLines={1}>
+        <Text style={[styles.selectFieldText, disabled && selected && String(selected.value) !== '' && styles.readOnlyValue, (!selected || String(selected.value) === '') && styles.placeholderText]} numberOfLines={1}>
           {selected?.label || placeholder}
         </Text>
         <Ionicons name="chevron-down" size={18} color={colors.primary} />
@@ -680,23 +681,31 @@ function SelectionField({ label, value, options, onChange, error, placeholder = 
   );
 }
 
-function getPickerDate(value) {
+function getPickerDate(value, minimumDate, maximumDate) {
   const normalized = dateOnly(value);
-  return normalized ? new Date(`${normalized}T00:00:00`) : new Date();
+  let candidate = normalized ? new Date(`${normalized}T00:00:00`) : new Date();
+  if (minimumDate && candidate < minimumDate) {
+    candidate = new Date(minimumDate.getTime());
+  }
+  if (maximumDate && candidate > maximumDate) {
+    candidate = new Date(maximumDate.getTime());
+  }
+  return candidate;
 }
 
-function DateField({ label, value, onChange, error, disabled = false }) {
+function DateField({ label, value, onChange, error, disabled = false, minimumDate, maximumDate }) {
   const [showPicker, setShowPicker] = useState(false);
-  const [iosDate, setIosDate] = useState(() => getPickerDate(value));
+  const [iosDate, setIosDate] = useState(() => getPickerDate(value, minimumDate, maximumDate));
 
   const openPicker = () => {
     Keyboard.dismiss();
-    setIosDate(getPickerDate(value));
+    setIosDate(getPickerDate(value, minimumDate, maximumDate));
     setShowPicker(true);
   };
 
   const confirmIosDate = () => {
-    onChange(dateOnly(iosDate));
+    const clamped = getPickerDate(dateOnly(iosDate), minimumDate, maximumDate);
+    onChange(dateOnly(clamped));
     setShowPicker(false);
   };
 
@@ -758,6 +767,8 @@ function DateField({ label, value, onChange, error, disabled = false }) {
                   value={iosDate}
                   mode="date"
                   display="spinner"
+                  minimumDate={minimumDate}
+                  maximumDate={maximumDate}
                   style={styles.datePickerWheel}
                   onChange={(event, selectedDate) => {
                     if (event?.type === 'dismissed') return;
@@ -793,14 +804,17 @@ function DateField({ label, value, onChange, error, disabled = false }) {
       ) : (
         showPicker && (
           <DateTimePicker
-            value={getPickerDate(value)}
+            value={getPickerDate(value, minimumDate, maximumDate)}
             mode="date"
             display="default"
+            minimumDate={minimumDate}
+            maximumDate={maximumDate}
             onChange={(event, selectedDate) => {
               setShowPicker(false);
               if (event?.type === 'dismissed') return;
               if (selectedDate) {
-                onChange(dateOnly(selectedDate));
+                const clamped = getPickerDate(dateOnly(selectedDate), minimumDate, maximumDate);
+                onChange(dateOnly(clamped));
               }
             }}
           />
@@ -982,14 +996,21 @@ export default function EditEmployeeScreen({ navigation }) {
   const financialSaveLockRef = useRef(false);
 
   const documentTypeOptions = useMemo(() => {
-    return documentChecklist.map((item) => ({
-      label: `${getFriendlyDocumentLabel(item.documentType)}${item.uploaded ? ' - Uploaded' : ''}`,
-      value: item.documentType,
-      helper: item.uploaded
-        ? `Status: ${getDocumentStatusText(item.status, item.uploaded)}`
-        : 'Upload required',
-      disabled: item.uploaded,
-    }));
+    return [
+      {
+        label: 'Select',
+        value: '',
+        helper: 'Choose a document type to upload',
+      },
+      ...documentChecklist.map((item) => ({
+        label: `${getFriendlyDocumentLabel(item.documentType)}${item.uploaded ? ' - Uploaded' : ''}`,
+        value: item.documentType,
+        helper: item.uploaded
+          ? `Status: ${getDocumentStatusText(item.status, item.uploaded)}`
+          : 'Upload required',
+        disabled: item.uploaded,
+      })),
+    ];
   }, [documentChecklist]);
   const uploadedDocumentCount = useMemo(
     () => documentChecklist.filter((item) => item.uploaded).length,
@@ -1354,6 +1375,11 @@ export default function EditEmployeeScreen({ navigation }) {
     setIsValidationMessageDismissed(false);
     setDocumentError('');
     setDocumentType(value);
+    if (!value) {
+      clearSelectedDocumentFile();
+      clearCapturePreviewFile();
+      return;
+    }
     setDirty(true);
 
     const currentFile = selectedFileRef.current;
@@ -1364,7 +1390,7 @@ export default function EditEmployeeScreen({ navigation }) {
         }
       }, 0);
     }
-  }, [validateDocumentCandidate]);
+  }, [clearCapturePreviewFile, clearSelectedDocumentFile, validateDocumentCandidate]);
 
   const applyProfile = useCallback((nextProfile) => {
     setProfile(nextProfile);
@@ -1730,6 +1756,34 @@ export default function EditEmployeeScreen({ navigation }) {
     setDirty(true);
   };
 
+  const updateExperienceDate = (index, key, value) => {
+    if (!isEditMode) return;
+    setExperience((current) =>
+      current.map((item, itemIndex) => {
+        if (itemIndex !== index) return item;
+        if (key === 'fromDate') {
+          const nextToDate = item.toDate && value && item.toDate <= value ? '' : item.toDate;
+          return { ...item, fromDate: value, toDate: nextToDate };
+        }
+        return { ...item, [key]: value };
+      })
+    );
+    setErrors((current) => {
+      const rowKey = `experience-${index}`;
+      if (!current[rowKey]) return current;
+      const nextRowErrors = { ...current[rowKey] };
+      delete nextRowErrors[key];
+      if (key === 'fromDate') delete nextRowErrors.toDate;
+      if (!Object.keys(nextRowErrors).length) {
+        const nextErrors = { ...current };
+        delete nextErrors[rowKey];
+        return nextErrors;
+      }
+      return { ...current, [rowKey]: nextRowErrors };
+    });
+    setDirty(true);
+  };
+
   const goToStep = (targetStep) => {
     if (isEditMode && dirty) {
       Alert.alert('Discard unsaved changes?', 'Your current step has unsaved changes.', [
@@ -1827,8 +1881,8 @@ export default function EditEmployeeScreen({ navigation }) {
       if (!item.designation.trim()) rowErrors.designation = 'Designation required.';
       if (!item.fromDate) rowErrors.fromDate = 'From date required.';
       if (!item.toDate) rowErrors.toDate = 'To date required.';
-      if (item.fromDate && item.toDate && new Date(`${item.toDate}T00:00:00`) < new Date(`${item.fromDate}T00:00:00`)) {
-        rowErrors.toDate = 'To date cannot be before from date.';
+      if (item.fromDate && item.toDate && new Date(`${item.toDate}T00:00:00`) <= new Date(`${item.fromDate}T00:00:00`)) {
+        rowErrors.toDate = 'To date must be after from date.';
       }
       if (!item.reason.trim()) rowErrors.reason = 'Reason required.';
       if (!item.description.trim()) rowErrors.description = 'Description required.';
@@ -2181,6 +2235,10 @@ export default function EditEmployeeScreen({ navigation }) {
 
   const chooseFile = async ({ signature = false } = {}) => {
     if (!isEditMode) return;
+    if (!signature && !documentType) {
+      Alert.alert('Document type required', 'Select a document type before choosing a file.');
+      return;
+    }
     if (!signature && (isCapturingDocument || isPreparingCapture || isValidatingDocument)) return;
     const source = Platform.OS === 'ios' ? await promptIosUploadSource() : 'files';
     if (!source) return;
@@ -2773,13 +2831,15 @@ export default function EditEmployeeScreen({ navigation }) {
     <>
       {experience.map((item, index) => {
         const rowErrors = errors[`experience-${index}`] || {};
+        const toDateMinDate = item.fromDate ? addDaysToDate(item.fromDate, 1) : undefined;
+        const durationLabel = formatExperienceDuration(item.fromDate, item.toDate) || '0 days';
         return (
           <Section key={`experience-${index}`} title={`Experience ${index + 1}`}>
             <ReadOnlyField label="Company Name" value={item.company} onChangeText={(value) => updateList(setExperience, index, 'company', value)} error={rowErrors.company} />
             <ReadOnlyField label="Designation" value={item.designation} onChangeText={(value) => updateList(setExperience, index, 'designation', value)} error={rowErrors.designation} />
-            <ReadOnlyDateField label="From Date" value={item.fromDate} onChange={(value) => updateList(setExperience, index, 'fromDate', value)} error={rowErrors.fromDate} />
-            <ReadOnlyDateField label="To Date" value={item.toDate} onChange={(value) => updateList(setExperience, index, 'toDate', value)} error={rowErrors.toDate} />
-            <ReadOnlyField label="Years of Experience" value={String(experienceYears(item.fromDate, item.toDate))} editable={false} />
+            <ReadOnlyDateField label="From Date" value={item.fromDate} onChange={(value) => updateExperienceDate(index, 'fromDate', value)} error={rowErrors.fromDate} />
+            <ReadOnlyDateField label="To Date" value={item.toDate} onChange={(value) => updateExperienceDate(index, 'toDate', value)} minimumDate={toDateMinDate} error={rowErrors.toDate} />
+            <ReadOnlyField label="Years of Experience" value={durationLabel} editable={false} />
             <ReadOnlyField label="Reason for Leaving" value={item.reason} onChangeText={(value) => updateList(setExperience, index, 'reason', value)} error={rowErrors.reason} />
             <ReadOnlyField label="Description" value={item.description} onChangeText={(value) => updateList(setExperience, index, 'description', value)} error={rowErrors.description} multiline />
             {isEditMode && <TouchableOpacity style={styles.removeButton} onPress={() => { setExperience((current) => current.filter((_, i) => i !== index)); setDirty(true); }} accessibilityRole="button">
@@ -3097,176 +3157,180 @@ export default function EditEmployeeScreen({ navigation }) {
                 value={documentType}
                 options={documentTypeOptions}
                 onChange={handleDocumentTypeChange}
-                placeholder="Select pending document type"
+                placeholder="Select"
                 disabled={isUploadingDocument || isSavingDocumentsStep || isValidatingDocument}
               />
-              {!!documentType && !selectedFile && (
-                <View style={styles.documentSourceBlock}>
-                  <Text style={styles.fieldLabel}>Choose document source</Text>
-                  <View style={styles.documentSourceGrid}>
-                    <TouchableOpacity
-                      style={[
-                        styles.sourceOptionButton,
-                        (isUploadingDocument || isSavingDocumentsStep || isCapturingDocument || isPreparingCapture || isValidatingDocument) && styles.inputDisabled,
-                      ]}
-                      onPress={() => chooseFile()}
-                      disabled={isUploadingDocument || isSavingDocumentsStep || isCapturingDocument || isPreparingCapture || isValidatingDocument}
-                      accessibilityRole="button"
-                      accessibilityLabel="Upload document from device"
-                      accessibilityState={{ disabled: isUploadingDocument || isSavingDocumentsStep || isCapturingDocument || isPreparingCapture || isValidatingDocument }}
-                    >
-                      <Ionicons name="cloud-upload-outline" size={20} color={colors.primary} />
-                      <View style={styles.sourceOptionCopy}>
-                        <Text style={styles.sourceOptionTitle}>Upload from Device</Text>
-                        <Text style={styles.sourceOptionSubtitle}>PDF, JPG, JPEG or PNG</Text>
+              {!!documentType && (
+                <>
+                  {!selectedFile && (
+                    <View style={styles.documentSourceBlock}>
+                      <Text style={styles.fieldLabel}>Choose document source</Text>
+                      <View style={styles.documentSourceGrid}>
+                        <TouchableOpacity
+                          style={[
+                            styles.sourceOptionButton,
+                            (isUploadingDocument || isSavingDocumentsStep || isCapturingDocument || isPreparingCapture || isValidatingDocument) && styles.inputDisabled,
+                          ]}
+                          onPress={() => chooseFile()}
+                          disabled={isUploadingDocument || isSavingDocumentsStep || isCapturingDocument || isPreparingCapture || isValidatingDocument}
+                          accessibilityRole="button"
+                          accessibilityLabel="Upload document from device"
+                          accessibilityState={{ disabled: isUploadingDocument || isSavingDocumentsStep || isCapturingDocument || isPreparingCapture || isValidatingDocument }}
+                        >
+                          <Ionicons name="cloud-upload-outline" size={20} color={colors.primary} />
+                          <View style={styles.sourceOptionCopy}>
+                            <Text style={styles.sourceOptionTitle}>Upload from Device</Text>
+                            <Text style={styles.sourceOptionSubtitle}>PDF, JPG, JPEG or PNG</Text>
+                          </View>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[
+                            styles.sourceOptionButton,
+                            (isUploadingDocument || isSavingDocumentsStep || isCapturingDocument || isPreparingCapture || isValidatingDocument) && styles.inputDisabled,
+                          ]}
+                          onPress={handleCaptureDocumentPhoto}
+                          disabled={isUploadingDocument || isSavingDocumentsStep || isCapturingDocument || isPreparingCapture || isValidatingDocument}
+                          accessibilityRole="button"
+                          accessibilityLabel="Capture document photo"
+                          accessibilityState={{ disabled: isUploadingDocument || isSavingDocumentsStep || isCapturingDocument || isPreparingCapture || isValidatingDocument, busy: isCapturingDocument || isPreparingCapture || isValidatingDocument }}
+                        >
+                          <Ionicons name="camera-outline" size={20} color={colors.primary} />
+                          <View style={styles.sourceOptionCopy}>
+                            <Text style={styles.sourceOptionTitle}>Capture Photo</Text>
+                            <Text style={styles.sourceOptionSubtitle}>{isPreparingCapture ? 'Preparing photo...' : isValidatingDocument ? 'Validating...' : 'Using camera'}</Text>
+                          </View>
+                        </TouchableOpacity>
                       </View>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[
-                        styles.sourceOptionButton,
-                        (isUploadingDocument || isSavingDocumentsStep || isCapturingDocument || isPreparingCapture || isValidatingDocument) && styles.inputDisabled,
-                      ]}
-                      onPress={handleCaptureDocumentPhoto}
-                      disabled={isUploadingDocument || isSavingDocumentsStep || isCapturingDocument || isPreparingCapture || isValidatingDocument}
-                      accessibilityRole="button"
-                      accessibilityLabel="Capture document photo"
-                      accessibilityState={{ disabled: isUploadingDocument || isSavingDocumentsStep || isCapturingDocument || isPreparingCapture || isValidatingDocument, busy: isCapturingDocument || isPreparingCapture || isValidatingDocument }}
-                    >
-                      <Ionicons name="camera-outline" size={20} color={colors.primary} />
-                      <View style={styles.sourceOptionCopy}>
-                        <Text style={styles.sourceOptionTitle}>Capture Photo</Text>
-                        <Text style={styles.sourceOptionSubtitle}>{isPreparingCapture ? 'Preparing photo...' : isValidatingDocument ? 'Validating...' : 'Using camera'}</Text>
-                      </View>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              )}
-              <Text style={styles.helperText}>Maximum file size: 500 KB</Text>
-              {!!selectedFile && (
-                <View style={styles.selectedFileCard}>
-                  {isImageDocumentFile(selectedFile) && selectedFile.uri ? (
-                    <Image
-                      source={{ uri: selectedFile.uri }}
-                      style={styles.selectedFileThumbnail}
-                      resizeMode="cover"
-                      accessibilityLabel="Selected employee document preview"
-                    />
-                  ) : (
-                    <View style={styles.selectedFileIcon}>
-                      <Ionicons name="document-attach-outline" size={18} color={colors.primary} />
                     </View>
                   )}
-                  <View style={styles.selectedFileInfo}>
-                    <Text style={styles.selectedFileName} numberOfLines={1}>{selectedFile.name}</Text>
-                    <Text style={styles.selectedFileMeta}>
-                      {getFileExtension(selectedFile).toUpperCase() || selectedFile.mimeType || 'FILE'} - {formatFileSize(selectedFile.size)}
-                    </Text>
-                  </View>
-                  <TouchableOpacity
-                    style={styles.selectedFileRemove}
-                    onPress={() => {
-                      if (isUploadingDocument) return;
-                      clearSelectedDocumentFile();
-                      setDirty(true);
-                    }}
-                    disabled={isUploadingDocument}
-                    accessibilityRole="button"
-                    accessibilityLabel="Remove selected document file"
-                    accessibilityState={{ disabled: isUploadingDocument }}
-                  >
-                    <Ionicons name="close" size={18} color={colors.textSecondary} />
-                  </TouchableOpacity>
-                </View>
-              )}
-              {documentValidation.status !== 'idle' && !isValidationMessageDismissed && (
-                <View
-                  style={[
-                    styles.documentValidationBox,
-                    documentValidation.status === 'valid' && styles.documentValidationSuccess,
-                    documentValidation.status === 'invalid' && styles.documentValidationError,
-                    documentValidation.status === 'unreadable' && styles.documentValidationError,
-                    documentValidation.status === 'error' && styles.documentValidationError,
-                  ]}
-                  accessibilityRole="alert"
-                >
-                  {['preparing', 'validating'].includes(documentValidation.status) ? (
-                    <ActivityIndicator size="small" color={colors.primary} />
-                  ) : (
-                    <Ionicons
-                      name={documentValidation.status === 'valid' ? 'checkmark-circle-outline' : 'alert-circle-outline'}
-                      size={17}
-                      color={documentValidation.status === 'valid' ? colors.success : colors.employeeEdit.error}
-                    />
-                  )}
-                  <View style={styles.documentValidationCopy}>
-                    <Text
-                      style={[
-                        styles.documentValidationTitle,
-                        documentValidation.status === 'valid' && styles.documentValidationTitleSuccess,
-                        ['invalid', 'unreadable', 'error'].includes(documentValidation.status) && styles.documentValidationTitleError,
-                      ]}
-                    >
-                      {documentValidation.title || 'Document validation'}
-                    </Text>
-                    {!!documentValidation.message && (
-                      <Text style={styles.documentValidationMessage}>{documentValidation.message}</Text>
-                    )}
-                    {documentValidation.status === 'error' && (
+                  <Text style={styles.helperText}>Maximum file size: 500 KB</Text>
+                  {!!selectedFile && (
+                    <View style={styles.selectedFileCard}>
+                      {isImageDocumentFile(selectedFile) && selectedFile.uri ? (
+                        <Image
+                          source={{ uri: selectedFile.uri }}
+                          style={styles.selectedFileThumbnail}
+                          resizeMode="cover"
+                          accessibilityLabel="Selected employee document preview"
+                        />
+                      ) : (
+                        <View style={styles.selectedFileIcon}>
+                          <Ionicons name="document-attach-outline" size={18} color={colors.primary} />
+                        </View>
+                      )}
+                      <View style={styles.selectedFileInfo}>
+                        <Text style={styles.selectedFileName} numberOfLines={1}>{selectedFile.name}</Text>
+                        <Text style={styles.selectedFileMeta}>
+                          {getFileExtension(selectedFile).toUpperCase() || selectedFile.mimeType || 'FILE'} - {formatFileSize(selectedFile.size)}
+                        </Text>
+                      </View>
                       <TouchableOpacity
+                        style={styles.selectedFileRemove}
                         onPress={() => {
-                          documentValidatorRef.current?.retry();
-                          if (selectedFileRef.current && documentType) {
-                            setTimeout(() => validateDocumentCandidate(selectedFileRef.current, documentType), 0);
-                          }
+                          if (isUploadingDocument) return;
+                          clearSelectedDocumentFile();
+                          setDirty(true);
                         }}
+                        disabled={isUploadingDocument}
                         accessibilityRole="button"
-                        accessibilityLabel="Retry document validation"
+                        accessibilityLabel="Remove selected document file"
+                        accessibilityState={{ disabled: isUploadingDocument }}
                       >
-                        <Text style={styles.inlineRetryText}>Retry validation</Text>
+                        <Ionicons name="close" size={18} color={colors.textSecondary} />
                       </TouchableOpacity>
-                    )}
-                  </View>
-                  {!['preparing', 'validating'].includes(documentValidation.status) && (
-                    <TouchableOpacity
-                      style={styles.documentValidationDismiss}
-                      onPress={() => setIsValidationMessageDismissed(true)}
-                      accessibilityRole="button"
-                      accessibilityLabel="Dismiss document validation message"
+                    </View>
+                  )}
+                  {documentValidation.status !== 'idle' && !isValidationMessageDismissed && (
+                    <View
+                      style={[
+                        styles.documentValidationBox,
+                        documentValidation.status === 'valid' && styles.documentValidationSuccess,
+                        documentValidation.status === 'invalid' && styles.documentValidationError,
+                        documentValidation.status === 'unreadable' && styles.documentValidationError,
+                        documentValidation.status === 'error' && styles.documentValidationError,
+                      ]}
+                      accessibilityRole="alert"
                     >
-                      <Ionicons name="close" size={18} color={colors.textSecondary} />
+                      {['preparing', 'validating'].includes(documentValidation.status) ? (
+                        <ActivityIndicator size="small" color={colors.primary} />
+                      ) : (
+                        <Ionicons
+                          name={documentValidation.status === 'valid' ? 'checkmark-circle-outline' : 'alert-circle-outline'}
+                          size={17}
+                          color={documentValidation.status === 'valid' ? colors.success : colors.employeeEdit.error}
+                        />
+                      )}
+                      <View style={styles.documentValidationCopy}>
+                        <Text
+                          style={[
+                            styles.documentValidationTitle,
+                            documentValidation.status === 'valid' && styles.documentValidationTitleSuccess,
+                            ['invalid', 'unreadable', 'error'].includes(documentValidation.status) && styles.documentValidationTitleError,
+                          ]}
+                        >
+                          {documentValidation.title || 'Document validation'}
+                        </Text>
+                        {!!documentValidation.message && (
+                          <Text style={styles.documentValidationMessage}>{documentValidation.message}</Text>
+                        )}
+                        {documentValidation.status === 'error' && (
+                          <TouchableOpacity
+                            onPress={() => {
+                              documentValidatorRef.current?.retry();
+                              if (selectedFileRef.current && documentType) {
+                                setTimeout(() => validateDocumentCandidate(selectedFileRef.current, documentType), 0);
+                              }
+                            }}
+                            accessibilityRole="button"
+                            accessibilityLabel="Retry document validation"
+                          >
+                            <Text style={styles.inlineRetryText}>Retry validation</Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                      {!['preparing', 'validating'].includes(documentValidation.status) && (
+                        <TouchableOpacity
+                          style={styles.documentValidationDismiss}
+                          onPress={() => setIsValidationMessageDismissed(true)}
+                          accessibilityRole="button"
+                          accessibilityLabel="Dismiss document validation message"
+                        >
+                          <Ionicons name="close" size={18} color={colors.textSecondary} />
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                  )}
+                  {!!documentError && (
+                    <TouchableOpacity style={styles.inlineErrorBox} onPress={() => refreshDocuments()} accessibilityRole="button">
+                      <Ionicons name="alert-circle-outline" size={16} color={colors.employeeEdit.error} />
+                      <Text style={styles.inlineErrorText}>{documentError}</Text>
+                      <Text style={styles.inlineRetryText}>Retry</Text>
                     </TouchableOpacity>
                   )}
-                </View>
+                  <TouchableOpacity
+                    style={[
+                      styles.primaryButton,
+                      (isUploadingDocument || isSavingDocumentsStep || isCapturingDocument || isPreparingCapture || isValidatingDocument || !documentType || !selectedFile || !hasValidDocumentValidation) && styles.buttonDisabled,
+                    ]}
+                    onPress={uploadDocument}
+                    disabled={isUploadingDocument || isSavingDocumentsStep || isCapturingDocument || isPreparingCapture || isValidatingDocument || !documentType || !selectedFile || !hasValidDocumentValidation}
+                    accessibilityRole="button"
+                    accessibilityState={{
+                      disabled: isUploadingDocument || isSavingDocumentsStep || isCapturingDocument || isPreparingCapture || isValidatingDocument || !documentType || !selectedFile || !hasValidDocumentValidation,
+                      busy: isUploadingDocument,
+                    }}
+                  >
+                    {isUploadingDocument ? (
+                      <>
+                        <ActivityIndicator color={colors.white} />
+                        <Text style={styles.primaryButtonText}>Uploading...</Text>
+                      </>
+                    ) : (
+                      <Text style={styles.primaryButtonText}>Upload Document</Text>
+                    )}
+                  </TouchableOpacity>
+                </>
               )}
-              {!!documentError && (
-                <TouchableOpacity style={styles.inlineErrorBox} onPress={() => refreshDocuments()} accessibilityRole="button">
-                  <Ionicons name="alert-circle-outline" size={16} color={colors.employeeEdit.error} />
-                  <Text style={styles.inlineErrorText}>{documentError}</Text>
-                  <Text style={styles.inlineRetryText}>Retry</Text>
-                </TouchableOpacity>
-              )}
-              <TouchableOpacity
-                style={[
-                  styles.primaryButton,
-                  (isUploadingDocument || isSavingDocumentsStep || isCapturingDocument || isPreparingCapture || isValidatingDocument || !documentType || !selectedFile || !hasValidDocumentValidation) && styles.buttonDisabled,
-                ]}
-                onPress={uploadDocument}
-                disabled={isUploadingDocument || isSavingDocumentsStep || isCapturingDocument || isPreparingCapture || isValidatingDocument || !documentType || !selectedFile || !hasValidDocumentValidation}
-                accessibilityRole="button"
-                accessibilityState={{
-                  disabled: isUploadingDocument || isSavingDocumentsStep || isCapturingDocument || isPreparingCapture || isValidatingDocument || !documentType || !selectedFile || !hasValidDocumentValidation,
-                  busy: isUploadingDocument,
-                }}
-              >
-                {isUploadingDocument ? (
-                  <>
-                    <ActivityIndicator color={colors.white} />
-                    <Text style={styles.primaryButtonText}>Uploading...</Text>
-                  </>
-                ) : (
-                  <Text style={styles.primaryButtonText}>Upload Document</Text>
-                )}
-              </TouchableOpacity>
             </Section>
           )}
           <Section title="Uploaded Documents">
@@ -3666,7 +3730,7 @@ export default function EditEmployeeScreen({ navigation }) {
             <ReviewRow label="Designation" value={item.Designation} />
             <ReviewRow label="From Date" value={formatDisplayDate(item.FromDate)} />
             <ReviewRow label="To Date" value={formatDisplayDate(item.ToDate)} />
-            <ReviewRow label="Experience Duration" value={`${item.Years} years`} />
+            <ReviewRow label="Experience Duration" value={formatExperienceDuration(item.FromDate, item.ToDate) || `${item.Years} years`} />
             <ReviewRow label="Reason for Leaving" value={item.ReasonForLeaving} />
             <ReviewRow label="Description" value={item.Description} />
           </View>
