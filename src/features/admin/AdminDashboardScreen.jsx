@@ -222,6 +222,14 @@ const IMPLEMENTED_ADMIN_MODULE_ROUTES = Object.freeze({
   Attendance: ROUTES.ADMIN_ATTENDANCE,
   'Leave Management': ROUTES.ADMIN_LEAVE,
   Notifications: ROUTES.ADMIN_NOTIFICATIONS,
+  Departments: ROUTES.ADMIN_DEPARTMENTS,
+  Teams: ROUTES.ADMIN_TEAMS,
+  Holidays: ROUTES.ADMIN_HOLIDAYS,
+  Clients: ROUTES.ADMIN_CLIENTS,
+  Projects: ROUTES.ADMIN_PROJECTS,
+  Assets: ROUTES.ADMIN_ASSETS,
+  'All Tickets': ROUTES.ADMIN_TICKETS,
+  'Onboarding List': ROUTES.ADMIN_ONBOARDING,
 });
 
 export default function AdminDashboardScreen({ navigation }) {

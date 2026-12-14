@@ -13,6 +13,10 @@ import { ADMIN_LEAVE_MODULE } from './adminLeaveModel';
 import AdminNotificationsScreen from './AdminNotificationsScreen';
 import { ADMIN_NOTIFICATIONS_MODULE } from './adminNotificationsModel';
 import { AdminModuleGuard } from './AdminPhase3Components';
+import { AdminDepartmentsScreen, AdminHolidaysScreen, AdminTeamsScreen } from './AdminPhase4AScreens';
+import { AdminAssetsScreen, AdminClientsScreen, AdminProjectsScreen } from './AdminPhase4BScreens';
+import { AdminOnboardingScreen, AdminTicketsScreen } from './AdminPhase4CScreens';
+import { ADMIN_PHASE4_MODULES } from './adminPhase4Model';
 import {
   AdminEmployeePermissionsScreen,
   AdminRoleEmployeesScreen,
@@ -37,6 +41,14 @@ const GuardedAdminEmployeeDetails = guardedScreen(AdminEmployeeDetailsScreen, AD
 const GuardedAdminAttendance = guardedScreen(AdminAttendanceScreen, ADMIN_ATTENDANCE_MODULE);
 const GuardedAdminLeave = guardedScreen(AdminLeaveScreen, ADMIN_LEAVE_MODULE);
 const GuardedAdminNotifications = guardedScreen(AdminNotificationsScreen, ADMIN_NOTIFICATIONS_MODULE);
+const GuardedAdminDepartments = guardedScreen(AdminDepartmentsScreen, ADMIN_PHASE4_MODULES.DEPARTMENTS);
+const GuardedAdminTeams = guardedScreen(AdminTeamsScreen, ADMIN_PHASE4_MODULES.TEAMS);
+const GuardedAdminHolidays = guardedScreen(AdminHolidaysScreen, ADMIN_PHASE4_MODULES.HOLIDAYS);
+const GuardedAdminClients = guardedScreen(AdminClientsScreen, ADMIN_PHASE4_MODULES.CLIENTS);
+const GuardedAdminProjects = guardedScreen(AdminProjectsScreen, ADMIN_PHASE4_MODULES.PROJECTS);
+const GuardedAdminAssets = guardedScreen(AdminAssetsScreen, ADMIN_PHASE4_MODULES.ASSETS);
+const GuardedAdminTickets = guardedScreen(AdminTicketsScreen, ADMIN_PHASE4_MODULES.TICKETS);
+const GuardedAdminOnboarding = guardedScreen(AdminOnboardingScreen, ADMIN_PHASE4_MODULES.ONBOARDING);
 
 export default function AdminNavigator() {
   return (
@@ -52,6 +64,14 @@ export default function AdminNavigator() {
       <Stack.Screen name={ROUTES.ADMIN_ATTENDANCE} component={GuardedAdminAttendance} />
       <Stack.Screen name={ROUTES.ADMIN_LEAVE} component={GuardedAdminLeave} />
       <Stack.Screen name={ROUTES.ADMIN_NOTIFICATIONS} component={GuardedAdminNotifications} />
+      <Stack.Screen name={ROUTES.ADMIN_DEPARTMENTS} component={GuardedAdminDepartments} />
+      <Stack.Screen name={ROUTES.ADMIN_TEAMS} component={GuardedAdminTeams} />
+      <Stack.Screen name={ROUTES.ADMIN_HOLIDAYS} component={GuardedAdminHolidays} />
+      <Stack.Screen name={ROUTES.ADMIN_CLIENTS} component={GuardedAdminClients} />
+      <Stack.Screen name={ROUTES.ADMIN_PROJECTS} component={GuardedAdminProjects} />
+      <Stack.Screen name={ROUTES.ADMIN_ASSETS} component={GuardedAdminAssets} />
+      <Stack.Screen name={ROUTES.ADMIN_TICKETS} component={GuardedAdminTickets} />
+      <Stack.Screen name={ROUTES.ADMIN_ONBOARDING} component={GuardedAdminOnboarding} />
     </Stack.Navigator>
   );
 }
