@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActionSheetIOS,
   ActivityIndicator,
   Alert,
   Image,
@@ -25,6 +26,7 @@ import * as Sharing from 'expo-sharing';
 import { Ionicons } from '@expo/vector-icons';
 import { usePreventRemove } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { WebView } from 'react-native-webview';
 
 import AppTextInput from '../../shared/components/AppTextInput';
 import { useAuth } from '../auth/AuthContext';
@@ -944,6 +946,7 @@ export default function EditEmployeeScreen({ navigation }) {
   const [isValidatingDocument, setIsValidatingDocument] = useState(false);
   const [checklistError, setChecklistError] = useState('');
   const [fileAction, setFileAction] = useState('');
+  const [documentPreview, setDocumentPreview] = useState(null);
   const [capturePreviewFile, setCapturePreviewFile] = useState(null);
   const [signatureCapturePreview, setSignatureCapturePreview] = useState(null);
   const [isPreparingSignature, setIsPreparingSignature] = useState(false);
@@ -966,6 +969,7 @@ export default function EditEmployeeScreen({ navigation }) {
   const agreementSubmissionLockRef = useRef(false);
   const selectedFileRef = useRef(null);
   const capturePreviewRef = useRef(null);
+  const documentPreviewUriRef = useRef('');
   const mountedRef = useRef(true);
   const focusedInputRef = useRef(null);
   const focusRequestRef = useRef(0);
@@ -1133,6 +1137,10 @@ export default function EditEmployeeScreen({ navigation }) {
     capturePreviewRef.current = capturePreviewFile;
   }, [capturePreviewFile]);
 
+  useEffect(() => {
+    documentPreviewUriRef.current = documentPreview?.file?.uri || '';
+  }, [documentPreview]);
+
   useEffect(() => () => {
     safeDeleteCameraFile(agreementForm.signatureFile);
   }, [agreementForm.signatureFile]);
@@ -1141,6 +1149,9 @@ export default function EditEmployeeScreen({ navigation }) {
     mountedRef.current = false;
     safeDeleteCameraFile(selectedFileRef.current);
     safeDeleteCameraFile(capturePreviewRef.current);
+    if (documentPreviewUriRef.current) {
+      FileSystem.deleteAsync(documentPreviewUriRef.current, { idempotent: true }).catch(() => {});
+    }
   }, []);
 
   useEffect(() => {
@@ -1148,6 +1159,16 @@ export default function EditEmployeeScreen({ navigation }) {
     const timer = setTimeout(() => setSuccess(''), 2600);
     return () => clearTimeout(timer);
   }, [success]);
+
+  useEffect(() => {
+    if (documentValidation.status !== 'valid' || isValidationMessageDismissed) {
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      setIsValidationMessageDismissed(true);
+    }, 3000);
+    return () => clearTimeout(timer);
+  }, [documentValidation, isValidationMessageDismissed]);
 
   usePreventRemove(isEditMode && dirty, ({ data }) => {
     Alert.alert('Discard unsaved changes?', 'Your current step has unsaved changes.', [
@@ -1170,7 +1191,7 @@ export default function EditEmployeeScreen({ navigation }) {
     setDocumentValidation(INITIAL_DOCUMENT_VALIDATION);
     setIsValidationMessageDismissed(false);
     const previousFile = selectedFileRef.current;
-    if (previousFile?.source === 'camera' && previousFile.uri !== nextFile?.uri) {
+    if ((previousFile?.source === 'camera' || previousFile?.appOwned) && previousFile.uri !== nextFile?.uri) {
       safeDeleteCameraFile(previousFile);
     }
 
@@ -2117,9 +2138,101 @@ export default function EditEmployeeScreen({ navigation }) {
     }
   };
 
+  const promptIosUploadSource = () => new Promise((resolve) => {
+    ActionSheetIOS.showActionSheetWithOptions(
+      {
+        options: ['Photo Library', 'Browse Files', 'Cancel'],
+        cancelButtonIndex: 2,
+      },
+      (buttonIndex) => {
+        const chosen = buttonIndex === 0 ? 'photos' : buttonIndex === 1 ? 'files' : null;
+        if (!chosen) {
+          resolve(null);
+          return;
+        }
+        // Wait for iOS ActionSheet dismissal animation before presenting DocumentPicker/ImagePicker.
+        setTimeout(() => resolve(chosen), 260);
+      }
+    );
+  });
+
+  const pickPhotoFromLibrary = async () => {
+    try {
+      return await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: false,
+        quality: 0.9,
+        exif: false,
+      });
+    } catch {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert('Photo Library Permission Required', 'Please allow photo library access in Settings or choose Browse Files instead.');
+        return { canceled: true };
+      }
+      return ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: false,
+        quality: 0.9,
+        exif: false,
+      });
+    }
+  };
+
   const chooseFile = async ({ signature = false } = {}) => {
     if (!isEditMode) return;
     if (!signature && (isCapturingDocument || isPreparingCapture || isValidatingDocument)) return;
+    const source = Platform.OS === 'ios' ? await promptIosUploadSource() : 'files';
+    if (!source) return;
+
+    if (source === 'photos') {
+      const result = await pickPhotoFromLibrary();
+      if (result?.canceled) return;
+      const asset = result?.assets?.[0];
+      if (!asset?.uri) return;
+
+      if (signature) {
+        let preparedSignature = null;
+        try {
+          setIsPreparingSignature(true);
+          preparedSignature = await compressCapturedDocument(asset, 'signature', getSignatureCaptureFilename());
+          setAgreementForm((current) => ({ ...current, signatureFile: preparedSignature }));
+          setDirty(true);
+        } catch {
+          await safeDeleteCameraFile(preparedSignature);
+          Alert.alert('Unable to prepare signature image', 'The selected photo could not be reduced below 500 KB. Please choose another image.');
+        } finally {
+          if (mountedRef.current) setIsPreparingSignature(false);
+        }
+        return;
+      }
+
+      try {
+        setIsPreparingCapture(true);
+        setIsValidationMessageDismissed(false);
+        setDocumentValidation({
+          ...INITIAL_DOCUMENT_VALIDATION,
+          status: 'preparing',
+          title: 'Preparing document',
+          message: 'Preparing photo...',
+        });
+        const processedPhoto = await compressCapturedDocument(asset, documentType);
+        const candidate = { ...processedPhoto, source: 'picker' };
+        replaceSelectedDocumentFile(candidate);
+        await validateDocumentCandidate(candidate, documentType, {
+          showAlert: true,
+          source: 'picker',
+        });
+        setDirty(true);
+      } catch (error) {
+        setDocumentValidation((current) => (current.status === 'preparing' ? INITIAL_DOCUMENT_VALIDATION : current));
+        Alert.alert('Unable to prepare photo', error?.message || 'The selected photo could not be prepared below 500 KB. Please choose another file.');
+      } finally {
+        if (mountedRef.current) setIsPreparingCapture(false);
+      }
+      return;
+    }
+
     const result = await DocumentPicker.getDocumentAsync({
       multiple: false,
       copyToCacheDirectory: true,
@@ -2129,14 +2242,18 @@ export default function EditEmployeeScreen({ navigation }) {
     const file = result.assets?.[0];
     if (!file) return;
     const maxSize = signature ? MAX_SIGNATURE_SIZE : MAX_DOCUMENT_SIZE;
-    let fileSize = file.size;
-    if (signature) {
+    let fileSize = Number(file.size || 0);
+    if (!fileSize) {
       try {
         fileSize = await getLocalFileSize(file.uri);
       } catch {
         fileSize = 0;
       }
     }
+    const normalizedMime = !signature && getFileExtension(file) === 'pdf' && (!file.mimeType || file.mimeType === 'application/octet-stream')
+      ? 'application/pdf'
+      : file.mimeType;
+    const normalizedFile = { ...file, size: fileSize, mimeType: normalizedMime };
     if (signature && !fileSize) {
       Alert.alert('Unable to open image', 'Please choose a local PNG or JPG signature image.');
       return;
@@ -2145,19 +2262,19 @@ export default function EditEmployeeScreen({ navigation }) {
       Alert.alert('File too large', signature ? 'Signature image must be 500KB or less.' : 'Document must be 500KB or less.');
       return;
     }
-    if (!signature && !isSupportedDocumentFile(file)) {
+    if (!signature && !isSupportedDocumentFile(normalizedFile)) {
       Alert.alert('Unsupported file', 'Please select a PDF, JPG, JPEG, or PNG file.');
       return;
     }
-    if (signature && file.mimeType && !['image/png', 'image/jpeg', 'image/jpg'].includes(file.mimeType)) {
+    if (signature && normalizedFile.mimeType && !['image/png', 'image/jpeg', 'image/jpg'].includes(normalizedFile.mimeType)) {
       Alert.alert('Unsupported file', 'Please select a PNG or JPG signature image.');
       return;
     }
     if (signature) {
-      setAgreementForm((current) => ({ ...current, signatureFile: { ...file, size: fileSize } }));
+      setAgreementForm((current) => ({ ...current, signatureFile: normalizedFile }));
       setDirty(true);
     } else {
-      const candidate = { ...file, source: 'picker' };
+      const candidate = { ...normalizedFile, source: 'picker' };
       replaceSelectedDocumentFile(candidate);
       await validateDocumentCandidate(candidate, documentType, {
         showAlert: true,
@@ -2259,6 +2376,49 @@ export default function EditEmployeeScreen({ navigation }) {
     }
   };
 
+  const getIosShareUti = (contentType, filename = '') => {
+    const mime = String(contentType || '').toLowerCase();
+    const ext = String(filename || '').split('.').pop().toLowerCase();
+    if (mime.includes('pdf') || ext === 'pdf') return 'com.adobe.pdf';
+    if (mime.includes('png') || ext === 'png') return 'public.png';
+    if (mime.includes('jpeg') || mime.includes('jpg') || ext === 'jpg' || ext === 'jpeg') return 'public.jpeg';
+    return undefined;
+  };
+
+  const isImagePreviewFile = (file, filename = '') => {
+    const mime = String(file?.contentType || '').toLowerCase();
+    const name = String(filename || file?.filename || file?.uri || '');
+    return mime.startsWith('image/') || /\.(jpe?g|png|gif|webp|bmp|heic)$/i.test(name);
+  };
+
+  const isPdfPreviewFile = (file, filename = '') => {
+    const mime = String(file?.contentType || '').toLowerCase();
+    const name = String(filename || file?.filename || file?.uri || '');
+    return mime.includes('pdf') || /\.pdf$/i.test(name);
+  };
+
+  const shareDownloadedFile = async (file, dialogTitle = 'Save or share document') => {
+    const available = await Sharing.isAvailableAsync();
+    if (!available) {
+      throw new Error('Saving or sharing files is not available on this device.');
+    }
+    const uti = Platform.OS === 'ios' ? getIosShareUti(file?.contentType, file?.filename) : undefined;
+    await Sharing.shareAsync(file.uri, {
+      mimeType: file?.contentType || 'application/octet-stream',
+      ...(uti ? { UTI: uti } : {}),
+      dialogTitle,
+    });
+  };
+
+  const closeDocumentPreview = useCallback(() => {
+    setDocumentPreview((current) => {
+      if (current?.file?.uri) {
+        FileSystem.deleteAsync(current.file.uri, { idempotent: true }).catch(() => {});
+      }
+      return null;
+    });
+  }, []);
+
   const openFile = async (file) => {
     if (Platform.OS === 'android' && file.contentType?.includes('pdf')) {
       try {
@@ -2270,11 +2430,11 @@ export default function EditEmployeeScreen({ navigation }) {
         });
         return;
       } catch {
-        await Sharing.shareAsync(file.uri, { mimeType: file.contentType, dialogTitle: 'Open document' });
+        await shareDownloadedFile(file, 'Open document');
         return;
       }
     }
-    await Sharing.shareAsync(file.uri, { mimeType: file.contentType, dialogTitle: 'Open document' });
+    await shareDownloadedFile(file, 'Open document');
   };
 
   const handleDocumentAction = async (document, type) => {
@@ -2285,10 +2445,15 @@ export default function EditEmployeeScreen({ navigation }) {
         ? await viewEmployeeDocument(document.id, token, document.fileName)
         : await downloadEmployeeDocument(document.id, token, document.fileName);
       if (type === 'view') {
-        await openFile(file);
+        const isImage = isImagePreviewFile(file, document.fileName);
+        const isPdf = isPdfPreviewFile(file, document.fileName);
+        if (isImage || (isPdf && Platform.OS === 'ios')) {
+          setDocumentPreview({ document, file, isImage, isPdf });
+        } else {
+          await openFile(file);
+        }
       } else {
-        await Sharing.shareAsync(file.uri, { mimeType: file.contentType, dialogTitle: 'Save or share document' });
-        Alert.alert('Document ready', 'Document downloaded and ready to save or share.');
+        await shareDownloadedFile(file, 'Save or share document');
       }
     } catch (error) {
       Alert.alert('Document action failed', error?.message || 'Unable to complete document action.');
@@ -2631,6 +2796,110 @@ export default function EditEmployeeScreen({ navigation }) {
       <StepActions onBack={() => goToStep(step - 1)} onSkip={() => saveExperience({ skip: true })} onNext={() => saveExperience()} />
     </>
   );
+
+  const renderDocumentPreviewModal = () => {
+    if (!documentPreview) return null;
+    const { document, file, isImage, isPdf } = documentPreview;
+    const sizeText = formatFileSizeMB(document?.fileSizeMB) !== '-'
+      ? formatFileSizeMB(document?.fileSizeMB)
+      : formatFileSize(file?.size || document?.size);
+    const downloadFromPreview = async () => {
+      if (fileAction) return;
+      setFileAction(`preview-download-${document.id}`);
+      try {
+        await shareDownloadedFile(file, 'Save or share document');
+      } catch (error) {
+        Alert.alert('Download failed', error?.message || 'Unable to download document.');
+      } finally {
+        setFileAction('');
+      }
+    };
+
+    return (
+      <Modal
+        visible={Boolean(documentPreview)}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={closeDocumentPreview}
+      >
+        <View style={styles.capturePreviewOverlay}>
+          <View style={styles.capturePreviewCard}>
+            <View style={styles.capturePreviewHeader}>
+              <View style={styles.capturePreviewTitleWrap}>
+                <Text style={styles.capturePreviewTitle} numberOfLines={1}>
+                  {getFriendlyDocumentLabel(document?.documentType)}
+                </Text>
+                <Text style={styles.capturePreviewSubtitle} numberOfLines={1}>
+                  {document?.fileName || file?.filename || 'Uploaded Document'}
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={styles.capturePreviewClose}
+                onPress={closeDocumentPreview}
+                activeOpacity={0.78}
+                accessibilityRole="button"
+                accessibilityLabel="Close document preview"
+              >
+                <Ionicons name="close" size={21} color={colors.textPrimary} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.captureImageFrame}>
+              {isImage && !!file?.uri ? (
+                <Image
+                  source={{ uri: file.uri }}
+                  style={styles.capturePreviewImage}
+                  resizeMode="contain"
+                  accessibilityLabel={`${getFriendlyDocumentLabel(document?.documentType)} preview`}
+                />
+              ) : isPdf && !!file?.uri ? (
+                <WebView
+                  source={{ uri: file.uri }}
+                  originWhitelist={['*']}
+                  allowingReadAccessToURL={FileSystem.cacheDirectory || undefined}
+                  style={styles.documentPreviewWebView}
+                />
+              ) : null}
+            </View>
+
+            <View style={styles.capturePreviewMetaBox}>
+              <Text style={styles.selectedFileMeta}>
+                {(document?.fileType || getFileExtension(document).toUpperCase() || 'FILE')} - {sizeText}
+              </Text>
+            </View>
+
+            <View style={styles.capturePreviewActions}>
+              <TouchableOpacity
+                style={[styles.secondaryButton, styles.capturePreviewActionButton]}
+                onPress={closeDocumentPreview}
+                activeOpacity={0.78}
+                accessibilityRole="button"
+                accessibilityLabel="Close document preview"
+              >
+                <Text style={styles.secondaryButtonText}>Close</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.primaryButton, styles.capturePreviewActionButton]}
+                onPress={downloadFromPreview}
+                disabled={Boolean(fileAction)}
+                activeOpacity={0.78}
+                accessibilityRole="button"
+                accessibilityLabel="Download document"
+              >
+                {fileAction === `preview-download-${document.id}` ? (
+                  <ActivityIndicator color={colors.white} />
+                ) : (
+                  <Ionicons name="download-outline" size={17} color={colors.white} />
+                )}
+                <Text style={styles.primaryButtonText}>Download</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    );
+  };
 
   const renderCapturePreviewModal = () => {
     const isSignaturePreview = Boolean(signatureCapturePreview);
@@ -3516,6 +3785,7 @@ export default function EditEmployeeScreen({ navigation }) {
         {renderStep()}
       </ScrollView>
       {renderCapturePreviewModal()}
+      {renderDocumentPreviewModal()}
       <Modal visible={finishSuccessVisible} transparent animationType="fade" accessibilityViewIsModal>
         <View style={styles.successOverlay}>
           <View style={styles.successModal} accessibilityRole="alert">
@@ -4655,10 +4925,10 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 560,
     maxHeight: '88%',
-    gap: spacing.lg,
+    gap: spacing.md,
     borderRadius: radii.card,
     backgroundColor: colors.employeeEdit.surface,
-    padding: spacing.xxl,
+    padding: spacing.lg,
     ...shadows.modal,
   },
   capturePreviewHeader: {
@@ -4692,8 +4962,8 @@ const styles = StyleSheet.create({
     backgroundColor: colors.employeeEdit.secondaryAction,
   },
   captureImageFrame: {
-    height: 360,
-    maxHeight: '62%',
+    height: 340,
+    flexShrink: 1,
     overflow: 'hidden',
     borderRadius: radii.xl,
     borderWidth: 1,
@@ -4703,6 +4973,10 @@ const styles = StyleSheet.create({
   capturePreviewImage: {
     width: '100%',
     height: '100%',
+  },
+  documentPreviewWebView: {
+    flex: 1,
+    backgroundColor: colors.white,
   },
   capturePreviewMetaBox: {
     gap: spacing.xs,

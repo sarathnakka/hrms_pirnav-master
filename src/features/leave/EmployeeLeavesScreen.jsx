@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActionSheetIOS,
   ActivityIndicator,
   Alert,
   Image,
@@ -542,11 +543,64 @@ export default function EmployeeLeavesScreen() {
     return '';
   };
 
+  const promptIosUploadSource = () => new Promise((resolve) => {
+    ActionSheetIOS.showActionSheetWithOptions(
+      {
+        options: ['Photo Library', 'Browse Files', 'Cancel'],
+        cancelButtonIndex: 2,
+      },
+      (buttonIndex) => {
+        const chosen = buttonIndex === 0 ? 'photos' : buttonIndex === 1 ? 'files' : null;
+        if (!chosen) {
+          resolve(null);
+          return;
+        }
+        setTimeout(() => resolve(chosen), 260);
+      }
+    );
+  });
+
   const pickAttachment = async () => {
     if (fileActionLockRef.current || submitLockRef.current) return;
     fileActionLockRef.current = true;
     setFileBusy(true);
     try {
+      const source = Platform.OS === 'ios' ? await promptIosUploadSource() : 'files';
+      if (!source) return;
+
+      if (source === 'photos') {
+        let result;
+        try {
+          result = await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ['images'],
+            allowsEditing: false,
+            quality: 0.9,
+            exif: false,
+          });
+        } catch {
+          const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+          if (!permission.granted) {
+            Alert.alert('Photo Library Permission Required', 'Please allow photo library access in Settings or choose Browse Files instead.');
+            return;
+          }
+          result = await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ['images'],
+            allowsEditing: false,
+            quality: 0.9,
+            exif: false,
+          });
+        }
+        if (result?.canceled) return;
+        const asset = result?.assets?.[0];
+        if (!asset?.uri) throw new Error('The selected photo could not be prepared. Please choose another photo.');
+        const info = await FileSystem.getInfoAsync(asset.uri);
+        if (!info.exists || !info.size) throw new Error('The selected photo is empty or unavailable. Please choose another photo.');
+        const fallbackName = `leave-attachment-${Date.now()}.jpg`;
+        const fileName = asset.fileName || asset.uri.split('/').pop() || fallbackName;
+        setAttachment({ uri: asset.uri, name: fileName, mimeType: asset.mimeType || getAttachmentMime(fileName) });
+        return;
+      }
+
       const result = await DocumentPicker.getDocumentAsync({
         copyToCacheDirectory: true,
         multiple: false,

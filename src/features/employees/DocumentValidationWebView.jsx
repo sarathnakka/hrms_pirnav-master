@@ -1,6 +1,7 @@
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { StyleSheet } from 'react-native';
 import { File } from 'expo-file-system';
+import * as LegacyFileSystem from 'expo-file-system/legacy';
 import { WebView } from 'react-native-webview';
 
 const VALIDATION_TIMEOUT_MS = 90000;
@@ -44,21 +45,31 @@ const VALIDATOR_HTML = `<!DOCTYPE html><html><head><meta name="viewport" content
     return String(text || '').toUpperCase().replace(/[^A-Z0-9]/g, '').length >= 20;
   }
   async function readPdf(base64) {
-    var documentHandle = await pdfjs.getDocument({ data: decodeBase64(base64) }).promise;
+    var documentHandle = await pdfjs.getDocument({ data: decodeBase64(base64), isEvalSupported: false }).promise;
     try {
-      var page = await documentHandle.getPage(1);
-      var content = await page.getTextContent();
-      var embeddedText = content.items.map(function (item) { return item.str || ''; }).join(' ');
-      if (readable(embeddedText)) return { text: embeddedText, engine: 'pdfjs-text' };
+      var pagesToCheck = Math.min(documentHandle.numPages || 1, 3);
+      var combinedText = [];
+      for (var pageNumber = 1; pageNumber <= pagesToCheck; pageNumber += 1) {
+        var textPage = await documentHandle.getPage(pageNumber);
+        var content = await textPage.getTextContent();
+        var pageText = content.items.map(function (item) { return item.str || ''; }).join(' ');
+        if (pageText) combinedText.push(pageText);
+        if (readable(combinedText.join(' '))) {
+          return { text: combinedText.join(' '), engine: 'pdfjs-text' };
+        }
+      }
 
-      var viewport = page.getViewport({ scale: 2 });
+      var page = await documentHandle.getPage(1);
+      var baseViewport = page.getViewport({ scale: 1 });
+      var basePixels = Math.max(baseViewport.width * baseViewport.height, 1);
+      var scale = Math.max(0.5, Math.min(2, Math.sqrt(6000000 / basePixels)));
+      var viewport = page.getViewport({ scale: scale });
       var canvas = document.createElement('canvas');
-      canvas.width = Math.floor(viewport.width);
-      canvas.height = Math.floor(viewport.height);
-      if (canvas.width * canvas.height > 12000000) throw new Error('PDF_PAGE_TOO_LARGE');
+      canvas.width = Math.max(1, Math.floor(viewport.width));
+      canvas.height = Math.max(1, Math.floor(viewport.height));
       try {
         await page.render({ canvasContext: canvas.getContext('2d'), viewport: viewport }).promise;
-        var result = await worker.recognize(canvas);
+        var result = await worker.recognize(canvas.toDataURL('image/png'));
         return { text: result.data.text || '', engine: 'pdfjs-canvas-tesseract' };
       } finally {
         canvas.width = 0;
@@ -117,8 +128,12 @@ const VALIDATOR_HTML = `<!DOCTYPE html><html><head><meta name="viewport" content
     try {
       var result = await analyze(message);
       post(Object.assign({ type: 'VALIDATION_RESULT', requestId: message.requestId }, result));
-    } catch (_) {
-      post({ type: 'VALIDATION_RESULT', requestId: message.requestId, status: 'error', message: "We couldn't validate this document right now. Please try again." });
+    } catch (err) {
+      var errName = String((err && err.name) || '');
+      var errMessage = errName === 'PasswordException'
+        ? 'Password-protected PDFs cannot be validated. Please upload an unlocked PDF.'
+        : "We couldn't validate this document right now. Please try again.";
+      post({ type: 'VALIDATION_RESULT', requestId: message.requestId, status: 'error', message: errMessage });
     } finally {
       message.base64 = null;
       busy = false;
@@ -129,8 +144,11 @@ const VALIDATOR_HTML = `<!DOCTYPE html><html><head><meta name="viewport" content
   (async function () {
     try {
       await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js');
-      pdfjs = await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@6.3.289/build/pdf.min.mjs');
-      pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.3.289/build/pdf.worker.min.mjs';
+      await loadScript('https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/pdf.min.js');
+      await loadScript('https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/pdf.worker.min.js');
+      pdfjs = window.pdfjsLib;
+      if (!pdfjs) throw new Error('PDF_ENGINE_UNAVAILABLE');
+      pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/pdf.worker.min.js';
       await loadScript('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js');
       await loadScript('https://cdn.jsdelivr.net/npm/@tensorflow-models/blazeface@0.0.7/dist/blazeface.min.js');
       worker = await Tesseract.createWorker('eng', 1, {
@@ -195,12 +213,19 @@ const DocumentValidationWebView = forwardRef(function DocumentValidationWebView(
     analyze: async (file, documentType) => {
       await waitUntilReady();
       const requestId = String(++counterRef.current);
-      const base64 = await new File(file.uri).base64();
-      const providedMime = String(file.mimeType || file.type || '').toLowerCase();
+      let base64 = '';
+      try {
+        base64 = await new File(file.uri).base64();
+      } catch {
+        base64 = await LegacyFileSystem.readAsStringAsync(file.uri, {
+          encoding: LegacyFileSystem.EncodingType.Base64,
+        });
+      }
+      const providedMime = String(file.mimeType || file.type || '').split(';')[0].trim().toLowerCase();
       const mimeType = ['application/pdf', 'image/jpeg', 'image/jpg', 'image/png'].includes(providedMime)
         ? providedMime
-        : /\.pdf$/i.test(file.name || '') ? 'application/pdf'
-          : /\.png$/i.test(file.name || '') ? 'image/png' : 'image/jpeg';
+        : (providedMime === 'com.adobe.pdf' || /\.pdf$/i.test(file.name || file.uri || '')) ? 'application/pdf'
+          : /\.png$/i.test(file.name || file.uri || '') ? 'image/png' : 'image/jpeg';
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           pendingRef.current.delete(requestId);

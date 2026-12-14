@@ -68,14 +68,32 @@ function resolveFileUrl(value) {
   return buildApiUrl(`/api/${url.replace(/^\/+/, '')}`);
 }
 
+function inferMimeType(filename = '', rawContentType = '') {
+  const cleanType = String(rawContentType || '').split(';')[0].trim().toLowerCase();
+  if (cleanType && cleanType !== 'application/octet-stream') {
+    return cleanType;
+  }
+  const extension = String(filename || '').split('.').pop().toLowerCase();
+  return {
+    pdf: 'application/pdf',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    png: 'image/png',
+    gif: 'image/gif',
+    webp: 'image/webp',
+    heic: 'image/heic',
+  }[extension] || cleanType || 'application/octet-stream';
+}
+
 async function validateDownloadedFile(result, token, filename, requestedDirectory) {
-  const contentType = String(getHeader(result.headers, 'content-type')).toLowerCase();
-  if (contentType.includes('text/html')) {
+  const rawContentType = String(getHeader(result.headers, 'content-type')).toLowerCase();
+  const contentType = inferMimeType(filename, rawContentType);
+  if (rawContentType.includes('text/html')) {
     await deleteIfExists(result.uri);
     throw new Error('The server did not return a valid document.');
   }
 
-  if (contentType.includes('application/json') || contentType.includes('text/json')) {
+  if (rawContentType.includes('application/json') || rawContentType.includes('text/json')) {
     const text = await FileSystem.readAsStringAsync(result.uri);
     await deleteIfExists(result.uri);
     let parsed = null;
@@ -128,7 +146,7 @@ async function downloadEmployeeFile(url, token, filename, requestedDirectory = F
 
   const result = await FileSystem.downloadAsync(url, targetUri, {
     headers: {
-      Accept: 'application/pdf, image/*, application/json',
+      Accept: 'application/pdf, image/*, application/octet-stream, application/json, */*',
       'ngrok-skip-browser-warning': 'true',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
@@ -259,13 +277,15 @@ export function getDocumentChecklist(employeeId, token, options = {}) {
 
 export function uploadEmployeeDocument({ employeeId, documentType, file }, token) {
   assertId(employeeId, 'Employee ID');
+  const fileName = file?.name || file?.fileName || 'document.pdf';
+  const fileType = inferMimeType(fileName, file?.mimeType || file?.type);
   const formData = new FormData();
   formData.append('EmployeeId', String(employeeId));
   formData.append('DocumentType', documentType);
   formData.append('Files', {
     uri: file.uri,
-    name: file.name,
-    type: file.mimeType || file.type || 'application/octet-stream',
+    name: fileName,
+    type: fileType,
   });
   return uploadForm(ENDPOINTS.documentsUpload, formData, token);
 }
@@ -280,9 +300,16 @@ export function viewEmployeeDocument(documentId, token, filename = 'PeopleHRSync
   return downloadEmployeeFile(buildApiUrl(ENDPOINTS.documentView(documentId)), token, filename, FileSystem.cacheDirectory);
 }
 
-export function downloadEmployeeDocument(documentId, token, filename = 'PeopleHRSync-Document.pdf') {
+export async function downloadEmployeeDocument(documentId, token, filename = 'PeopleHRSync-Document.pdf') {
   assertId(documentId, 'Document ID');
-  return downloadEmployeeFile(buildApiUrl(ENDPOINTS.documentDownload(documentId)), token, filename, FileSystem.documentDirectory);
+  try {
+    return await downloadEmployeeFile(buildApiUrl(ENDPOINTS.documentDownload(documentId)), token, filename, FileSystem.documentDirectory);
+  } catch (error) {
+    if (Number(error?.status) === 401 || Number(error?.status) === 403) {
+      throw error;
+    }
+    return downloadEmployeeFile(buildApiUrl(ENDPOINTS.documentView(documentId)), token, filename, FileSystem.documentDirectory);
+  }
 }
 
 export function getMyAgreements(token, options = {}) {
