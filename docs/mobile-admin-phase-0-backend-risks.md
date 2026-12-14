@@ -26,3 +26,20 @@ This document records backend constraints observed while adding the mobile Admin
 - Missing, malformed, failed, or mismatched permission responses expose no Admin modules.
 - Employee and Admin sessions use separate navigation trees.
 - These controls reduce accidental client access only; backend authorization and tenant enforcement remain required.
+
+## Phase 2 roles and permission findings
+
+- **Missing controller authorization:** The reviewed `RolesController`, `RolePermissionController`, and `UserPermissionController` do not consistently enforce `[Authorize]` or action permission attributes. Mobile permission gates are usability controls, not endpoint authorization.
+- **Global role resolution:** Role-permission reads and saves resolve a role by name without an organization predicate. Duplicate names or crafted requests could select a role outside the current tenant. The backend must resolve roles using trusted tenant scope and an immutable role ID.
+- **Unsafe role mutation metadata:** `GET /api/Roles` omits `OrganizationId` and any system-role marker. Although the service blocks deleting global roles, update behavior can permit global-role mutation. Mobile therefore does not expose role edit or delete because it cannot prove that a returned role is tenant-owned.
+- **Role list scope without organization:** The role service includes global and tenant roles when organization scope exists, but can query without a tenant predicate when the trusted organization value is absent. Mobile sends no organization identifier and relies on the backend to derive and enforce tenant scope.
+- **User-permission ceiling:** The reviewed user-permission save service does not enforce the employee Role's action ceiling, and its Admin-ceiling validation is not consistently action-level. Mobile constructs `Admin AND Role AND Individual` payloads, but the backend must independently reject grants exceeding either ceiling.
+- **No override reset contract:** `POST /api/UserPermission` replaces overrides and creates rows for submitted modules; no verified delete/clear-overrides endpoint exists. Mobile omits “Reset to Role defaults” rather than representing new override rows as a reset.
+- **No verified action dependency:** The reviewed web and backend contracts store `CanView`, `CanAdd`, `CanEdit`, and `CanDelete` independently. Mobile does not invent a rule that clears other actions when `CanView` is disabled.
+- **Cross-tenant identifiers:** Numeric role IDs, role names, and employee IDs are accepted by endpoints whose tenant checks are incomplete or inconsistent. Client-side route parameters do not secure these endpoints; server-side claim-derived organization checks remain required.
+
+## Employee effective-permission findings
+
+- **Distinct holiday modules:** Admin `Holidays` is module ID 52, while the Employee “My Holidays” route uses `User Holidays`, module ID 70. Disabling `Holidays` does not deny `User Holidays`; the effective `/api/Permission` response will deny the mobile route only when the employee's effective `User Holidays` record has `CanAccess` and `CanView` disabled.
+- **Effective merge permits user-only grants:** `PermissionService.GetFinalPermissions` merges user overrides over Role permissions and also returns user-only modules that are absent from the Role. The mobile client consumes this endpoint as authoritative as required, but backend enforcement must ensure individual permissions cannot grant beyond the Role and organization Admin ceilings.
+- **Endpoint versus action filters:** `GET /api/Permission` is authenticated and returns merged module actions. Each protected backend module endpoint must still apply its own permission filter; mobile navigation gates are not an authorization boundary.

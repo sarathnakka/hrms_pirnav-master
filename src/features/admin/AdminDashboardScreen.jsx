@@ -11,6 +11,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { ROUTES } from '../../app/navigation/routeNames';
 import {
   colors,
   fontSizes,
@@ -189,25 +190,32 @@ function AttendanceItem({ label, value, color, background }) {
   );
 }
 
-function ModuleRow({ module }) {
+function ModuleRow({ module, onPress }) {
+  const Container = onPress ? TouchableOpacity : View;
   return (
-    <View
+    <Container
       style={styles.moduleRow}
+      onPress={onPress}
       accessible
-      accessibilityLabel={`${module.moduleName}. Coming later.`}
+      accessibilityRole={onPress ? 'button' : undefined}
+      accessibilityLabel={onPress ? `Open ${module.moduleName}` : `${module.moduleName}. Coming later.`}
     >
       <View style={styles.moduleIcon}>
         <Ionicons name="apps-outline" size={19} color={colors.primary} />
       </View>
       <Text style={styles.moduleName} numberOfLines={2}>{module.moduleName}</Text>
-      <View style={styles.comingSoonBadge}>
-        <Text style={styles.comingSoonText}>Coming later</Text>
-      </View>
-    </View>
+      {onPress ? (
+        <Ionicons name="chevron-forward" size={20} color={colors.primary} />
+      ) : (
+        <View style={styles.comingSoonBadge}>
+          <Text style={styles.comingSoonText}>Coming later</Text>
+        </View>
+      )}
+    </Container>
   );
 }
 
-export default function AdminDashboardScreen() {
+export default function AdminDashboardScreen({ navigation }) {
   const { accountType, user, token, logout } = useAuth();
   const {
     viewableModules,
@@ -613,7 +621,15 @@ export default function AdminDashboardScreen() {
           ) : viewableModules.length ? (
             <View style={styles.moduleList}>
               {viewableModules.map((module) => (
-                <ModuleRow key={module.moduleId || module.moduleName} module={module} />
+                <ModuleRow
+                  key={module.moduleId || module.moduleName}
+                  module={module}
+                  onPress={module.moduleName === 'Roles'
+                    ? () => navigation.navigate(ROUTES.ADMIN_ROLES)
+                    : module.moduleName === 'Screen Permissions'
+                      ? () => navigation.navigate(ROUTES.ADMIN_PERMISSION_ROLES)
+                      : undefined}
+                />
               ))}
             </View>
           ) : (

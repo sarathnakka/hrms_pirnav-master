@@ -294,7 +294,7 @@ test('failed pull refresh can preserve same-session data while reporting the err
   assert.equal(result.errors.attendance, 'offline');
 });
 
-test('Admin dashboard source clears state on logout and renders future modules non-interactively', () => {
+test('Admin dashboard clears state on logout and keeps unimplemented modules non-interactive', () => {
   const source = fs.readFileSync(adminFile('AdminDashboardScreen.jsx'), 'utf8');
   const moduleRow = source.slice(
     source.indexOf('function ModuleRow'),
@@ -303,6 +303,9 @@ test('Admin dashboard source clears state on logout and renders future modules n
 
   assert.equal(source.includes('setState(createInitialState());\n    await logout();'), true);
   assert.equal(source.includes('Promise.allSettled'), true);
-  assert.equal(moduleRow.includes('TouchableOpacity'), false);
+  assert.equal(moduleRow.includes('const Container = onPress ? TouchableOpacity : View'), true);
   assert.equal(moduleRow.includes('Coming later'), true);
+  assert.equal(source.includes("module.moduleName === 'Roles'"), true);
+  assert.equal(source.includes("module.moduleName === 'Screen Permissions'"), true);
+  assert.equal(source.includes(': undefined}'), true);
 });

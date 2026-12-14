@@ -8,6 +8,8 @@ import {
 } from '../../app/navigation/navigationRef';
 import { useAuth } from '../auth/AuthContext';
 import { shouldInitializeEmployeePush } from './pushSessionPolicy';
+import { useEmployeePermissions } from '../permissions/EmployeePermissionContext';
+import { EMPLOYEE_MODULES } from '../permissions/employeePermissionPolicy';
 import FcmRegistrationDiagnosticsPanel from './FcmRegistrationDiagnosticsPanel';
 import NotificationPermissionOnboardingCard from './NotificationPermissionOnboardingCard';
 import { updateFcmDiagnostics } from './fcmRegistrationDiagnostics';
@@ -31,6 +33,7 @@ export default function PushNotificationManager({
   navigationStateVersion,
 }) {
   const { accountType, isAuthenticated, token } = useAuth();
+  const { canView } = useEmployeePermissions();
   const isEmployeeSession = shouldInitializeEmployeePush(isAuthenticated, accountType);
   const authenticatedRef = useRef(isEmployeeSession);
   const sessionTokenRef = useRef(isEmployeeSession ? token || '' : '');
@@ -229,6 +232,18 @@ export default function PushNotificationManager({
       return;
     }
 
+    if (!canView(EMPLOYEE_MODULES.TEAMS)) {
+      updateFcmDiagnostics('NOTIFICATION_TARGET_UNSUPPORTED', {
+        notificationType: routing.type,
+        notificationScreen: routing.screen,
+        notificationTarget: 'Teams',
+        navigationStatus: 'Permission denied',
+      });
+      if (responseKey) handledResponseKeysRef.current.add(responseKey);
+      clearLastNotificationResponse();
+      return;
+    }
+
     updateFcmDiagnostics('NOTIFICATION_TARGET_RECOGNIZED', {
       notificationType: routing.type,
       notificationScreen: routing.screen,
@@ -257,7 +272,7 @@ export default function PushNotificationManager({
       navigationStatus: 'Teams queued',
     });
     processPendingNavigation();
-  }, [processPendingNavigation]);
+  }, [canView, processPendingNavigation]);
 
   useEffect(() => {
     updateFcmDiagnostics('MANAGER_MOUNTED', { managerMounted: 'Yes' });
