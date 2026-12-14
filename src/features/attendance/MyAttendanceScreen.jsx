@@ -6,6 +6,7 @@ import {
   AppState,
   Easing,
   FlatList,
+  Linking,
   Modal,
   RefreshControl,
   ScrollView,
@@ -17,9 +18,14 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
 import AppTextInput from '../../shared/components/AppTextInput';
-import { getCurrentLocation } from '../../services/locationService';
+import {
+  getCurrentLocation,
+  getLocationPermissionStatus,
+  requestLocationPermission,
+} from '../../services/locationService';
 import {
   colors,
   fontSizes,
@@ -36,7 +42,27 @@ import {
   getAttendanceSettings,
 } from './attendanceApi';
 import AttendanceSelfieCamera from './AttendanceSelfieCamera';
+import {
+  getOrCreateAttemptLocationPromise,
+  isUsableAttendanceLocation,
+} from './attendanceAttemptPipeline';
+import {
+  attachAttendanceLocationTiming,
+  recordAttendanceLocationStage,
+} from './attendanceLocationTelemetry';
+import { executeBiometricStage } from './attendanceBiometricFlow';
 import { removeAttendanceSelfie } from './attendanceSelfieUtils';
+import {
+  FACE_CONSENT_VERSION,
+  getFaceStatus,
+  registerFace,
+  verifyFace,
+} from './faceRecognitionApi';
+
+function devBiometricStage(event, details) {
+  if (!__DEV__) return;
+  console.log('[Attendance Biometric Stage]', { event, ...details });
+}
 
 const DEFAULT_CHECK_IN_START_TIME = '08:55:00';
 const ATTENDANCE_LOCATION_MAX_AGE_MS = 30000;
@@ -48,6 +74,44 @@ const REASON_SUBMISSION_STATE = {
   UNCONFIRMED: 'unconfirmed',
   COMPLETED: 'completed',
 };
+const BIOMETRIC_PHASE = {
+  IDLE: 'idle',
+  CONSENT: 'consent',
+  PERMISSION: 'permission',
+  DETECTING: 'detecting',
+  REGISTERING: 'registering',
+  VERIFYING: 'verifying',
+  LOCATION: 'waiting-for-location',
+  SUBMITTING: 'submitting-attendance',
+  SUCCESS: 'success',
+  ERROR: 'error',
+};
+
+function normalizeFaceProfileStatus(payload) {
+  const source = payload?.data ?? payload?.result ?? payload ?? {};
+  const isRegistered = Boolean(source.isRegistered ?? source.IsRegistered);
+  const isRevoked = Boolean(source.isRevoked ?? source.IsRevoked);
+  const requiresReRegistration = Boolean(
+    source.requiresReRegistration ?? source.RequiresReRegistration
+  );
+  const registrationFlag = source.requiresRegistration ?? source.RequiresRegistration;
+  const requiresRegistration = registrationFlag === undefined
+    ? !isRegistered
+    : Boolean(registrationFlag);
+  const allowAlternativeAttendance = Boolean(
+    source.allowAlternativeAttendance ?? source.AllowAlternativeAttendance
+  );
+
+  return {
+    ...source,
+    isRegistered,
+    isRevoked,
+    requiresReRegistration,
+    requiresRegistration,
+    allowAlternativeAttendance,
+    isActive: isRegistered && !isRevoked && !requiresRegistration && !requiresReRegistration,
+  };
+}
 
 function parseTimeToSeconds(value) {
   const normalized = String(value || '').trim();
@@ -322,19 +386,30 @@ function formatLocalTimeForState(date = new Date()) {
   ].join(':');
 }
 
-function createAttendanceTiming(type, selfie) {
-  const startedAt = Date.now();
+function createAttendanceTiming(type, selfie, { startedAt = Date.now(), attemptId = null } = {}) {
+  const allowedDetailKeys = new Set([
+    'durationMs',
+    'requestDurationMs',
+    'permissionResult',
+    'source',
+    'accuracyAccepted',
+    'status',
+  ]);
 
   return {
     startedAt,
     mark(stage, details = {}) {
       if (!__DEV__) return;
-      const { at = Date.now(), ...safeDetails } = details;
+      const { at = Date.now() } = details;
+      const safeDetails = Object.fromEntries(
+        Object.entries(details).filter(([key]) => allowedDetailKeys.has(key))
+      );
       console.info('[Attendance Submission Timing]', {
         type,
         stage,
         elapsedMs: Math.max(0, at - startedAt),
         selfieBytes: Number(selfie?.size || 0),
+        attemptId,
         ...safeDetails,
       });
     },
@@ -385,6 +460,7 @@ export default function MyAttendanceScreen() {
 
   const [isCheckingIn, setIsCheckingIn] = useState(false);
   const [isCheckingOut, setIsCheckingOut] = useState(false);
+  const [attendanceSubmissionStage, setAttendanceSubmissionStage] = useState('');
 
   const [isReasonModalVisible, setIsReasonModalVisible] = useState(false);
   const [locationReason, setLocationReason] = useState('');
@@ -397,6 +473,17 @@ export default function MyAttendanceScreen() {
   const [lastCheckoutSelfie, setLastCheckoutSelfie] = useState(null);
   const [unconfirmedAttendance, setUnconfirmedAttendance] = useState(null);
   const [isVerifyingAttendance, setIsVerifyingAttendance] = useState(false);
+  const [faceProfileStatus, setFaceProfileStatus] = useState(null);
+  const [faceStatusError, setFaceStatusError] = useState('');
+  const [isLoadingFaceStatus, setIsLoadingFaceStatus] = useState(true);
+  const [isRegistrationConsentVisible, setIsRegistrationConsentVisible] = useState(false);
+  const [hasBiometricConsent, setHasBiometricConsent] = useState(false);
+  const [cameraMode, setCameraMode] = useState('verification');
+  const [lastCheckoutVerificationId, setLastCheckoutVerificationId] = useState('');
+  const [biometricPhase, setBiometricPhase] = useState(BIOMETRIC_PHASE.IDLE);
+  const [locationPermissionRequest, setLocationPermissionRequest] = useState(null);
+  const [isRequestingLocationPermission, setIsRequestingLocationPermission] = useState(false);
+  const [biometricSuccess, setBiometricSuccess] = useState(null);
 
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const slideAnim = useRef(new Animated.Value(30)).current;
@@ -412,6 +499,7 @@ export default function MyAttendanceScreen() {
   const attendanceAttemptRef = useRef(null);
   const attendanceAttemptSequenceRef = useRef(0);
   const checkoutTimingRef = useRef(null);
+  const lastCheckoutVerificationIdRef = useRef('');
 
   const effectiveCheckInStartTime =
     attendanceSettings?.checkInStartTime || DEFAULT_CHECK_IN_START_TIME;
@@ -430,6 +518,8 @@ export default function MyAttendanceScreen() {
     isLoadingAttendanceSettings ||
     isBeforeCheckInStartTime ||
     Boolean(selfieFlowType) ||
+    Boolean(locationPermissionRequest) ||
+    isLoadingFaceStatus ||
     Boolean(unconfirmedAttendance);
   const isCheckOutDisabled =
     isLoadingToday ||
@@ -438,6 +528,8 @@ export default function MyAttendanceScreen() {
     !isCheckedIn ||
     isCheckedOut ||
     Boolean(selfieFlowType) ||
+    Boolean(locationPermissionRequest) ||
+    isLoadingFaceStatus ||
     Boolean(unconfirmedAttendance);
   const attendanceSubtitle = isCheckedOut
     ? 'Your checkout has been recorded for today.'
@@ -599,6 +691,19 @@ export default function MyAttendanceScreen() {
     }
   }, []);
 
+  const loadFaceProfileStatus = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setIsLoadingFaceStatus(true);
+    const result = await getFaceStatus();
+    if (result.success) {
+      setFaceProfileStatus(normalizeFaceProfileStatus(result.data));
+      setFaceStatusError('');
+    } else {
+      setFaceStatusError(result.message || 'Unable to load face registration status.');
+    }
+    setIsLoadingFaceStatus(false);
+    return result;
+  }, []);
+
   const loadHistoryData = useCallback(async (period, { silent = false } = {}) => {
     const requestId = historyRequestIdRef.current + 1;
     historyRequestIdRef.current = requestId;
@@ -705,6 +810,8 @@ export default function MyAttendanceScreen() {
     const pendingSelfie = lastCheckoutSelfieRef.current;
     lastCheckoutSelfieRef.current = null;
     setLastCheckoutSelfie(null);
+    lastCheckoutVerificationIdRef.current = '';
+    setLastCheckoutVerificationId('');
     await removeAttendanceSelfie(pendingSelfie);
     checkoutTimingRef.current?.mark('reason-cancelled');
     checkoutTimingRef.current = null;
@@ -801,7 +908,14 @@ export default function MyAttendanceScreen() {
     }
     attendanceFlowLockRef.current = false;
 
-    Alert.alert('Check-In Successful!', message || `Checked in at ${serverTime}`);
+    setBiometricPhase(BIOMETRIC_PHASE.SUCCESS);
+    setBiometricSuccess({
+      type: 'checkin',
+      title: 'Checked in successfully',
+      description: 'Your attendance has been recorded.',
+      time: hasValidAttendanceTime(rawCheckIn) ? formatTime12h(rawCheckIn) : '',
+      action: 'Done',
+    });
     refreshAttendanceAfterMutation().then(
       () => onRefreshComplete?.(),
       () => onRefreshComplete?.()
@@ -849,6 +963,8 @@ export default function MyAttendanceScreen() {
       const completedSelfie = lastCheckoutSelfieRef.current;
       lastCheckoutSelfieRef.current = null;
       setLastCheckoutSelfie(null);
+      lastCheckoutVerificationIdRef.current = '';
+      setLastCheckoutVerificationId('');
       removeAttendanceSelfie(completedSelfie);
       unconfirmedAttendanceRef.current = null;
       setUnconfirmedAttendance(null);
@@ -862,10 +978,14 @@ export default function MyAttendanceScreen() {
       setReasonSubmissionState(REASON_SUBMISSION_STATE.COMPLETED);
       releaseReasonSubmissionLock();
 
-      Alert.alert(
-        'Check-Out Submitted',
-        message || 'Your location reason and checkout were recorded.'
-      );
+      setBiometricPhase(BIOMETRIC_PHASE.SUCCESS);
+      setBiometricSuccess({
+        type: 'checkout',
+        title: 'Checked out successfully',
+        description: 'Your attendance has been recorded.',
+        time: hasValidAttendanceTime(rawCheckOut) ? formatTime12h(rawCheckOut) : '',
+        action: 'Done',
+      });
 
       refreshAttendanceAfterMutation().then(
         () => onRefreshComplete?.(),
@@ -934,6 +1054,10 @@ export default function MyAttendanceScreen() {
   }, [lastCheckoutSelfie]);
 
   useEffect(() => {
+    lastCheckoutVerificationIdRef.current = lastCheckoutVerificationId;
+  }, [lastCheckoutVerificationId]);
+
+  useEffect(() => {
     unconfirmedAttendanceRef.current = unconfirmedAttendance;
   }, [unconfirmedAttendance]);
 
@@ -968,7 +1092,8 @@ export default function MyAttendanceScreen() {
       loadTodayStatus();
       loadHistoryData(activeTabRef.current);
       loadAttendanceSettings();
-    }, [loadAttendanceSettings, loadHistoryData, loadTodayStatus])
+      loadFaceProfileStatus();
+    }, [loadAttendanceSettings, loadFaceProfileStatus, loadHistoryData, loadTodayStatus])
   );
 
   useEffect(() => {
@@ -988,11 +1113,12 @@ export default function MyAttendanceScreen() {
         loadTodayStatus({ silent: true });
         loadAttendanceSettings({ silent: true });
         loadHistoryData(activeTabRef.current, { silent: true });
+        loadFaceProfileStatus({ silent: true });
       }
     });
 
     return () => subscription.remove();
-  }, [clearExpiredAttendanceMutationGuard, loadAttendanceSettings, loadHistoryData, loadTodayStatus]);
+  }, [clearExpiredAttendanceMutationGuard, loadAttendanceSettings, loadFaceProfileStatus, loadHistoryData, loadTodayStatus]);
 
   const handleTabChange = (tabName) => {
     setSelectedHistoryRecord(null);
@@ -1010,9 +1136,7 @@ export default function MyAttendanceScreen() {
   }, []);
 
   const recordAttemptLocationStage = useCallback((attempt, event) => {
-    if (!attempt || attempt.cancelled || !event?.stage) return;
-    attempt.locationStages[event.stage] = event;
-    attempt.timing?.mark(event.stage, event);
+    recordAttendanceLocationStage(attempt, event);
   }, []);
 
   const startAttendanceAttempt = useCallback((type) => {
@@ -1026,19 +1150,24 @@ export default function MyAttendanceScreen() {
       cancelled: false,
       locationResolved: false,
       locationStages: {},
+      emittedLocationStages: new Set(),
       timing: null,
     };
     attendanceAttemptSequenceRef.current = attempt.id;
     attendanceAttemptRef.current = attempt;
-    attempt.locationPromise = getCurrentLocation({
-      requestPermission: false,
-      showAlerts: false,
-      addressWaitMs: ATTENDANCE_ADDRESS_WAIT_MS,
-      onStage: (event) => recordAttemptLocationStage(attempt, event),
-    }).then((result) => {
-      attempt.locationResolved = true;
-      return result;
-    });
+    attempt.locationPromise = getOrCreateAttemptLocationPromise(
+      attempt,
+      'locationPromise',
+      () => getCurrentLocation({
+        requestPermission: false,
+        showAlerts: false,
+        addressWaitMs: ATTENDANCE_ADDRESS_WAIT_MS,
+        onStage: (event) => recordAttemptLocationStage(attempt, event),
+      }).then((result) => {
+        attempt.locationResolved = true;
+        return result;
+      })
+    );
 
     return attempt;
   }, [recordAttemptLocationStage]);
@@ -1056,20 +1185,14 @@ export default function MyAttendanceScreen() {
       return { success: false, cancelled: true };
     }
 
-    const accuracy = Number(result?.location?.accuracy || 0);
-    const ageMs = Date.now() - Number(result?.capturedAt || 0);
-    const isFreshAndUsable =
-      result.success &&
-      Number.isFinite(Number(result?.location?.latitude)) &&
-      Number.isFinite(Number(result?.location?.longitude)) &&
-      (!accuracy || accuracy <= 200) &&
-      ageMs >= 0 &&
-      ageMs <= ATTENDANCE_LOCATION_MAX_AGE_MS;
+    const isFreshAndUsable = isUsableAttendanceLocation(result, {
+      maxAgeMs: ATTENDANCE_LOCATION_MAX_AGE_MS,
+      maxAccuracyMeters: 200,
+    });
 
     if (isFreshAndUsable) {
       attempt.timing?.mark('location-ready', {
         source: wasResolvedAtContinue ? 'prefetched' : 'prefetch-in-flight',
-        locationAgeMs: ageMs,
       });
       return result;
     }
@@ -1077,12 +1200,16 @@ export default function MyAttendanceScreen() {
     attempt.timing?.mark('location-fallback', {
       reason: result.code || (result.success ? 'stale-or-unusable' : 'prefetch-failed'),
     });
-    result = await getCurrentLocation({
-      requestPermission: true,
-      showAlerts: true,
-      addressWaitMs: ATTENDANCE_ADDRESS_WAIT_MS,
-      onStage: (event) => recordAttemptLocationStage(attempt, event),
-    });
+    result = await getOrCreateAttemptLocationPromise(
+      attempt,
+      'foregroundLocationPromise',
+      () => getCurrentLocation({
+        requestPermission: true,
+        showAlerts: true,
+        addressWaitMs: ATTENDANCE_ADDRESS_WAIT_MS,
+        onStage: (event) => recordAttemptLocationStage(attempt, event),
+      })
+    );
 
     if (attempt.cancelled || attendanceAttemptRef.current !== attempt) {
       return { success: false, cancelled: true };
@@ -1101,13 +1228,111 @@ export default function MyAttendanceScreen() {
         loadTodayStatus({ silent: true }),
         loadHistoryData(activeTab, { silent: true }),
         loadAttendanceSettings({ silent: true }),
+        loadFaceProfileStatus({ silent: true }),
       ]);
       setCurrentTime(new Date());
       clearExpiredAttendanceMutationGuard(new Date());
     } finally {
       setIsRefreshing(false);
     }
-  }, [activeTab, clearExpiredAttendanceMutationGuard, loadAttendanceSettings, loadHistoryData, loadTodayStatus]);
+  }, [activeTab, clearExpiredAttendanceMutationGuard, loadAttendanceSettings, loadFaceProfileStatus, loadHistoryData, loadTodayStatus]);
+
+  const launchAttendanceCamera = useCallback((type) => {
+    startAttendanceAttempt(type);
+    setCameraMode(faceProfileStatus?.allowAlternativeAttendance ? 'manual' : 'verification');
+    setBiometricPhase(BIOMETRIC_PHASE.DETECTING);
+    setSelfieFlowType(type);
+  }, [faceProfileStatus?.allowAlternativeAttendance, startAttendanceAttempt]);
+
+  const beginFaceAttendance = useCallback(async (type) => {
+    if (faceStatusError || !faceProfileStatus) {
+      Alert.alert(
+        'Face Status Unavailable',
+        faceStatusError || 'Refresh attendance before trying again.'
+      );
+      return;
+    }
+    if (faceProfileStatus.isRevoked) {
+      Alert.alert('Face Profile Revoked', 'Contact HR or Admin before marking attendance.');
+      return;
+    }
+    if (faceProfileStatus.requiresRegistration || faceProfileStatus.requiresReRegistration) {
+      setHasBiometricConsent(false);
+      setIsRegistrationConsentVisible(true);
+      setBiometricPhase(BIOMETRIC_PHASE.CONSENT);
+      return;
+    }
+    if (attendanceFlowLockRef.current) return;
+    attendanceFlowLockRef.current = true;
+    try {
+      const permission = await getLocationPermissionStatus();
+      if (permission?.status === 'granted') {
+        launchAttendanceCamera(type);
+        return;
+      }
+
+      setBiometricPhase(BIOMETRIC_PHASE.PERMISSION);
+      setLocationPermissionRequest({
+        type,
+        canAskAgain: permission?.canAskAgain !== false,
+        message: '',
+      });
+    } catch {
+      setBiometricPhase(BIOMETRIC_PHASE.PERMISSION);
+      setLocationPermissionRequest({
+        type,
+        canAskAgain: true,
+        message: 'Location permission status could not be checked. Please try again.',
+      });
+    }
+  }, [faceProfileStatus, faceStatusError, launchAttendanceCamera]);
+
+  const cancelLocationPermission = useCallback(() => {
+    setLocationPermissionRequest(null);
+    setIsRequestingLocationPermission(false);
+    setBiometricPhase(BIOMETRIC_PHASE.IDLE);
+    attendanceFlowLockRef.current = false;
+  }, []);
+
+  const continueLocationPermission = useCallback(async () => {
+    const request = locationPermissionRequest;
+    if (!request || isRequestingLocationPermission) return;
+    setIsRequestingLocationPermission(true);
+    try {
+      const permission = await requestLocationPermission();
+      if (permission?.status !== 'granted') {
+        setLocationPermissionRequest((current) => current ? {
+          ...current,
+          canAskAgain: permission?.canAskAgain !== false,
+          message: 'Location access is required to mark attendance.',
+        } : current);
+        return;
+      }
+      setLocationPermissionRequest(null);
+      launchAttendanceCamera(request.type);
+    } catch {
+      setLocationPermissionRequest((current) => current ? {
+        ...current,
+        message: 'Location permission could not be requested. Please try again.',
+      } : current);
+    } finally {
+      setIsRequestingLocationPermission(false);
+    }
+  }, [isRequestingLocationPermission, launchAttendanceCamera, locationPermissionRequest]);
+
+  useEffect(() => {
+    if (!locationPermissionRequest || locationPermissionRequest.canAskAgain) return undefined;
+    const subscription = AppState.addEventListener('change', async (nextState) => {
+      if (nextState !== 'active') return;
+      const permission = await getLocationPermissionStatus();
+      if (permission?.status === 'granted' && locationPermissionRequest) {
+        const { type } = locationPermissionRequest;
+        setLocationPermissionRequest(null);
+        launchAttendanceCamera(type);
+      }
+    });
+    return () => subscription.remove();
+  }, [launchAttendanceCamera, locationPermissionRequest]);
 
   const handleCheckInPress = async () => {
     const now = new Date();
@@ -1128,10 +1353,7 @@ export default function MyAttendanceScreen() {
       return;
     }
 
-    if (attendanceFlowLockRef.current) return;
-    attendanceFlowLockRef.current = true;
-    startAttendanceAttempt('checkin');
-    setSelfieFlowType('checkin');
+    beginFaceAttendance('checkin');
   };
 
   const handleCheckOutPress = async () => {
@@ -1144,35 +1366,41 @@ export default function MyAttendanceScreen() {
       return;
     }
 
-    if (attendanceFlowLockRef.current) return;
-    attendanceFlowLockRef.current = true;
-    startAttendanceAttempt('checkout');
-    setSelfieFlowType('checkout');
+    beginFaceAttendance('checkout');
   };
+
+  const startFaceRegistration = useCallback(() => {
+    if (!hasBiometricConsent || attendanceFlowLockRef.current) return;
+    attendanceFlowLockRef.current = true;
+    setIsRegistrationConsentVisible(false);
+    setCameraMode('registration');
+    setBiometricPhase(BIOMETRIC_PHASE.DETECTING);
+    setSelfieFlowType('registration');
+  }, [hasBiometricConsent]);
 
   const handleSelfieCancel = useCallback(() => {
     setSelfieFlowType('');
     cancelAttendanceAttempt();
     attendanceFlowLockRef.current = false;
+    setCameraMode('verification');
+    setBiometricPhase(BIOMETRIC_PHASE.IDLE);
   }, [cancelAttendanceAttempt]);
 
-  const handleSelfieConfirmed = useCallback(async (selfie) => {
-    const flowType = selfieFlowType;
+  const handleSelfieConfirmed = useCallback(async (selfie, verificationId = '', explicitFlowType = '') => {
+    const flowType = explicitFlowType || selfieFlowType;
     if (!flowType || !selfie?.uri) return;
     const attempt =
       attendanceAttemptRef.current?.type === flowType
         ? attendanceAttemptRef.current
         : startAttendanceAttempt(flowType);
-    const timing = createAttendanceTiming(flowType, selfie);
-    attempt.timing = timing;
-    timing.mark('continue');
-    Object.values(attempt.locationStages).forEach((event) => {
-      timing.mark(event.stage, event);
-    });
+    const timing = attempt.timing || createAttendanceTiming(flowType, selfie, { attemptId: attempt.id });
+    attachAttendanceLocationTiming(attempt, timing);
     setSelfieFlowType('');
 
     if (flowType === 'checkin') {
       setIsCheckingIn(true);
+      setAttendanceSubmissionStage('location');
+      setBiometricPhase(BIOMETRIC_PHASE.LOCATION);
       try {
         const locResult = await resolveAttendanceLocation(attempt);
         if (!locResult.success) {
@@ -1183,8 +1411,10 @@ export default function MyAttendanceScreen() {
           return;
         }
 
+        setAttendanceSubmissionStage('submitting');
+        setBiometricPhase(BIOMETRIC_PHASE.SUBMITTING);
         const res = await checkInAttendance(
-          { ...locResult.location, selfie },
+          { ...locResult.location, selfie, verificationId },
           { onLifecycleEvent: createRequestLifecycleTiming(timing) }
         );
         if (res.success) {
@@ -1236,20 +1466,27 @@ export default function MyAttendanceScreen() {
         Alert.alert('Check-In Failed', res.message || 'Unable to check in. Please try again.');
       } finally {
         setIsCheckingIn(false);
+        setAttendanceSubmissionStage('');
       }
       return;
     }
 
     setIsCheckingOut(true);
+    setAttendanceSubmissionStage('location');
+    setBiometricPhase(BIOMETRIC_PHASE.LOCATION);
     checkoutTimingRef.current = timing;
     lastCheckoutSelfieRef.current = selfie;
     setLastCheckoutSelfie(selfie);
+    lastCheckoutVerificationIdRef.current = verificationId;
+    setLastCheckoutVerificationId(verificationId);
 
     try {
       const locResult = await resolveAttendanceLocation(attempt);
       if (!locResult.success) {
         lastCheckoutSelfieRef.current = null;
         setLastCheckoutSelfie(null);
+        lastCheckoutVerificationIdRef.current = '';
+        setLastCheckoutVerificationId('');
         timing.mark(locResult.cancelled ? 'cancelled' : 'location-failed');
         removeAttendanceSelfie(selfie);
         checkoutTimingRef.current = null;
@@ -1259,8 +1496,10 @@ export default function MyAttendanceScreen() {
       }
 
       setLastCapturedLocation(locResult.location);
+      setAttendanceSubmissionStage('submitting');
+      setBiometricPhase(BIOMETRIC_PHASE.SUBMITTING);
       const res = await checkOutAttendance(
-        { ...locResult.location, selfie },
+        { ...locResult.location, selfie, verificationId },
         { onLifecycleEvent: createRequestLifecycleTiming(timing) }
       );
 
@@ -1277,6 +1516,13 @@ export default function MyAttendanceScreen() {
       }
 
       if (res.requiresReason) {
+        const continuedVerificationId =
+          res.data?.verificationId ||
+          res.data?.VerificationId ||
+          res.data?.data?.verificationId ||
+          verificationId;
+        lastCheckoutVerificationIdRef.current = continuedVerificationId;
+        setLastCheckoutVerificationId(continuedVerificationId);
         timing.mark('location-reason-required');
         setReasonSubmissionError('');
         setReasonSubmissionState(REASON_SUBMISSION_STATE.IDLE);
@@ -1321,6 +1567,8 @@ export default function MyAttendanceScreen() {
 
       lastCheckoutSelfieRef.current = null;
       setLastCheckoutSelfie(null);
+      lastCheckoutVerificationIdRef.current = '';
+      setLastCheckoutVerificationId('');
       setLastCapturedLocation(null);
       timing.mark('request-failed', { status: res.status || null });
       removeAttendanceSelfie(selfie);
@@ -1330,6 +1578,7 @@ export default function MyAttendanceScreen() {
       Alert.alert('Check-Out Failed', res.message || 'Unable to check out. Please try again.');
     } finally {
       setIsCheckingOut(false);
+      setAttendanceSubmissionStage('');
     }
   }, [
     cancelAttendanceAttempt,
@@ -1340,6 +1589,94 @@ export default function MyAttendanceScreen() {
     startAttendanceAttempt,
     verifyCheckInRecorded,
     verifyCheckoutRecorded,
+  ]);
+
+  const handleBiometricCapture = useCallback(async ({ selfie, blinkCount, attemptId, blinkCompletedAt }) => {
+    if (cameraMode === 'registration') {
+      const timing = createAttendanceTiming('registration', selfie, {
+        startedAt: blinkCompletedAt || Date.now(),
+        attemptId,
+      });
+      timing.mark('registration-start');
+      setBiometricPhase(BIOMETRIC_PHASE.REGISTERING);
+      devBiometricStage('registration-start', { mode: 'registration', attemptId });
+      const stage = await executeBiometricStage({
+        mode: 'registration',
+        selfie,
+        blinkCount,
+        consentAccepted: hasBiometricConsent,
+        consentVersion: FACE_CONSENT_VERSION,
+        register: registerFace,
+      });
+      const { result } = stage;
+      devBiometricStage('registration-end', {
+        mode: 'registration',
+        attemptId,
+        success: result.success === true,
+      });
+      timing.mark('registration-end', { status: result.status || null });
+      if (!result.success) return result;
+
+      setSelfieFlowType('');
+      setCameraMode('verification');
+      setHasBiometricConsent(false);
+      attendanceFlowLockRef.current = false;
+      removeAttendanceSelfie(selfie);
+      loadFaceProfileStatus({ silent: true }).catch(() => undefined);
+      timing.mark('success-ui');
+      setBiometricPhase(BIOMETRIC_PHASE.SUCCESS);
+      setBiometricSuccess({
+        type: 'registration',
+        title: 'Face setup complete',
+        description: 'You can now use face verification for attendance.',
+        action: 'Continue',
+      });
+      return { success: true };
+    }
+
+    const flowType = selfieFlowType;
+    if (!flowType) return { success: false, message: 'Attendance attempt is no longer active.' };
+    const attempt = attendanceAttemptRef.current;
+    const timing = attempt?.timing || createAttendanceTiming(flowType, selfie, {
+      startedAt: blinkCompletedAt || Date.now(),
+      attemptId,
+    });
+    if (attempt) {
+      attachAttendanceLocationTiming(attempt, timing);
+    }
+    timing.mark('verification-start');
+    setBiometricPhase(BIOMETRIC_PHASE.VERIFYING);
+    devBiometricStage('verification-start', { mode: flowType, attemptId });
+    const stage = await executeBiometricStage({
+      mode: 'verification',
+      flowType,
+      selfie,
+      blinkCount,
+      verify: verifyFace,
+      onVerified: (verificationId) => {
+        handleSelfieConfirmed(selfie, verificationId, flowType);
+      },
+    });
+    const verification = stage.result;
+    devBiometricStage('verification-end', {
+      mode: flowType,
+      attemptId,
+      success: verification.success === true,
+      hasVerificationId: Boolean(verification.verificationId),
+    });
+    timing.mark('verification-end', { status: verification.status || null });
+    if (!stage.continuedToAttendance) {
+      return verification.success
+        ? { success: false, message: 'Face verification did not return a valid attendance ticket.' }
+        : verification;
+    }
+    return { success: true };
+  }, [
+    cameraMode,
+    handleSelfieConfirmed,
+    hasBiometricConsent,
+    loadFaceProfileStatus,
+    selfieFlowType,
   ]);
 
   const handleVerifyAttendanceStatus = useCallback(async () => {
@@ -1402,6 +1739,8 @@ export default function MyAttendanceScreen() {
       const completedSelfie = lastCheckoutSelfieRef.current;
       lastCheckoutSelfieRef.current = null;
       setLastCheckoutSelfie(null);
+      lastCheckoutVerificationIdRef.current = '';
+      setLastCheckoutVerificationId('');
       await removeAttendanceSelfie(completedSelfie);
       checkoutTimingRef.current?.mark('already-confirmed');
       checkoutTimingRef.current = null;
@@ -1448,9 +1787,12 @@ export default function MyAttendanceScreen() {
       ...lastCapturedLocation,
       selfie: lastCheckoutSelfie,
       locationChangeReason: trimmedReason,
+      verificationId: lastCheckoutVerificationId,
     };
     const timing =
-      checkoutTimingRef.current || createAttendanceTiming('checkout', lastCheckoutSelfie);
+      checkoutTimingRef.current || createAttendanceTiming('checkout', lastCheckoutSelfie, {
+        attemptId: attendanceAttemptRef.current?.id || null,
+      });
     checkoutTimingRef.current = timing;
     timing.mark('reason-submit');
 
@@ -1472,10 +1814,12 @@ export default function MyAttendanceScreen() {
         return;
       }
 
-      if (res.code === 'SESSION_EXPIRED') {
+      if (res.code === 'SESSION_EXPIRED' || res.code === 'TICKET_REUSED') {
         const expiredSelfie = lastCheckoutSelfieRef.current;
         lastCheckoutSelfieRef.current = null;
         setLastCheckoutSelfie(null);
+        lastCheckoutVerificationIdRef.current = '';
+        setLastCheckoutVerificationId('');
         await removeAttendanceSelfie(expiredSelfie);
         timing.mark('session-expired', { status: res.status || 401 });
         checkoutTimingRef.current = null;
@@ -1484,6 +1828,13 @@ export default function MyAttendanceScreen() {
           attendanceAttemptRef.current = null;
         }
         attendanceFlowLockRef.current = false;
+        setIsReasonModalVisible(false);
+        setLocationReason('');
+        setLastCapturedLocation(null);
+        Alert.alert(
+          'Face Verification Expired',
+          'Please verify your face again before submitting check-out.'
+        );
         shouldReleaseLock = false;
         return;
       }
@@ -1733,6 +2084,62 @@ export default function MyAttendanceScreen() {
             <Text style={styles.heroSubtitle}>
               {attendanceSubtitle}
             </Text>
+            <View style={[
+              styles.faceStatusNotice,
+              faceProfileStatus?.isActive && styles.faceStatusNoticeActive,
+              faceProfileStatus?.allowAlternativeAttendance && styles.faceStatusNoticeAlternative,
+            ]}>
+              <View style={[
+                styles.faceStatusIcon,
+                faceProfileStatus?.isActive && styles.faceStatusIconActive,
+              ]}>
+                <Ionicons
+                  name={faceProfileStatus?.isActive ? 'shield-checkmark' : 'scan-outline'}
+                  size={20}
+                  color={faceProfileStatus?.isActive ? colors.success : colors.warning}
+                />
+              </View>
+              <View style={styles.faceStatusCopy}>
+                <Text style={styles.faceStatusTitle}>
+                  {isLoadingFaceStatus
+                    ? 'Checking face verification'
+                    : faceStatusError
+                      ? 'Face status unavailable'
+                      : faceProfileStatus?.isRevoked
+                        ? 'Face profile revoked'
+                        : faceProfileStatus?.requiresReRegistration
+                          ? 'Update face verification'
+                          : faceProfileStatus?.requiresRegistration
+                            ? 'Set up face verification'
+                          : faceProfileStatus?.allowAlternativeAttendance
+                            ? 'Alternative attendance approved'
+                            : 'Face verification active'}
+                </Text>
+                <Text style={styles.faceStatusText}>
+                  {faceStatusError || (faceProfileStatus?.allowAlternativeAttendance
+                    ? 'Your HR-approved alternative attendance method is enabled.'
+                    : faceProfileStatus?.isActive
+                      ? 'Blink twice to verify your identity when marking attendance.'
+                      : faceProfileStatus?.requiresReRegistration
+                        ? 'Update your face profile before your next check-in or check-out.'
+                        : faceProfileStatus?.requiresRegistration
+                          ? 'Register once for quick, secure check-ins and check-outs.'
+                        : 'Register your face once for secure attendance.')}
+                </Text>
+              </View>
+              {!isLoadingFaceStatus && !faceStatusError && !faceProfileStatus?.isRevoked &&
+              (faceProfileStatus?.requiresRegistration || faceProfileStatus?.requiresReRegistration) ? (
+                <TouchableOpacity
+                  style={styles.faceStatusAction}
+                  onPress={() => { setHasBiometricConsent(false); setIsRegistrationConsentVisible(true); }}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.faceStatusActionText}>
+                    {faceProfileStatus?.requiresReRegistration ? 'Update Face' : 'Set Up'}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
             {!!attendanceSettingsError && (
               <View style={styles.settingsNotice}>
                 <Ionicons name="alert-circle-outline" size={15} color={colors.warning} />
@@ -1916,18 +2323,99 @@ export default function MyAttendanceScreen() {
       <AttendanceSelfieCamera
         visible={Boolean(selfieFlowType)}
         type={selfieFlowType}
+        mode={cameraMode}
         onCancel={handleSelfieCancel}
         onConfirm={handleSelfieConfirmed}
+        onBiometricCapture={handleBiometricCapture}
       />
+
+      <Modal
+        visible={isRegistrationConsentVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => { setIsRegistrationConsentVisible(false); setBiometricPhase(BIOMETRIC_PHASE.IDLE); }}
+      >
+        <View style={styles.consentOverlay}>
+          <SafeAreaView style={styles.consentCard} edges={['bottom']}>
+            <View style={styles.sheetHandle} />
+            <View style={styles.consentHeader}>
+              <View style={styles.consentIcon}><Ionicons name="scan-outline" size={24} color={colors.primary} /></View>
+              <View style={styles.consentTitleCopy}>
+                <Text style={styles.consentTitle}>Set up face verification</Text>
+                <Text style={styles.consentSubtitle}>Blink twice to securely save your attendance face profile.</Text>
+              </View>
+              <TouchableOpacity style={styles.consentClose} onPress={() => { setIsRegistrationConsentVisible(false); setBiometricPhase(BIOMETRIC_PHASE.IDLE); }} accessibilityRole="button" accessibilityLabel="Close face registration"><Ionicons name="close" size={20} color={colors.textPrimary} /></TouchableOpacity>
+            </View>
+            <ScrollView style={styles.consentScroll} contentContainerStyle={styles.consentScrollContent} showsVerticalScrollIndicator={false}>
+              <View style={styles.consentSteps}>
+                <View style={styles.consentStep}><View style={styles.stepNumber}><Text style={styles.stepNumberText}>1</Text></View><Text style={styles.stepText}>Blink twice</Text></View>
+                <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+                <View style={styles.consentStep}><View style={styles.stepNumber}><Text style={styles.stepNumberText}>2</Text></View><Text style={styles.stepText}>Save face profile</Text></View>
+              </View>
+              <View style={styles.privacyNotice}>
+                <Text style={styles.privacyNoticeTitle}>Your biometric privacy</Text>
+                <Text style={styles.privacyBullet}>We capture and store one selfie to create your face profile for attendance verification. A selfie is also captured and stored when you check in or check out.</Text>
+                <Text style={styles.privacyBullet}>The live camera preview is used only for face alignment and blink detection. Video is not recorded or stored. Contact HR if you need an alternative attendance option.</Text>
+                <TouchableOpacity style={styles.consentCheckboxRow} onPress={() => setHasBiometricConsent((value) => !value)} accessibilityRole="checkbox" accessibilityState={{ checked: hasBiometricConsent }}>
+                  <Ionicons name={hasBiometricConsent ? 'checkbox' : 'square-outline'} size={23} color={hasBiometricConsent ? colors.primary : colors.textSecondary} />
+                  <Text style={styles.consentCheckboxText}>I consent to the capture, storage and use of my facial images for face registration and attendance verification.</Text>
+                </TouchableOpacity>
+              </View>
+              <View style={styles.consentActions}>
+                <TouchableOpacity style={[styles.consentStart, !hasBiometricConsent && styles.actionDisabled]} onPress={startFaceRegistration} disabled={!hasBiometricConsent}><Text style={styles.consentStartText}>Start verification</Text></TouchableOpacity>
+                <TouchableOpacity style={styles.consentCancel} onPress={() => { setIsRegistrationConsentVisible(false); setBiometricPhase(BIOMETRIC_PHASE.IDLE); }}><Text style={styles.consentCancelText}>Not now</Text></TouchableOpacity>
+              </View>
+            </ScrollView>
+          </SafeAreaView>
+        </View>
+      </Modal>
+
+      <Modal visible={Boolean(locationPermissionRequest)} transparent animationType="slide" onRequestClose={cancelLocationPermission}>
+        <View style={styles.consentOverlay}>
+          <SafeAreaView style={styles.permissionSheet} edges={['bottom']}>
+            <View style={styles.sheetHandle} />
+            <View style={styles.permissionSheetIcon}><Ionicons name="location-outline" size={26} color={colors.primary} /></View>
+            <Text style={styles.permissionSheetTitle}>Allow location for attendance</Text>
+            <Text style={styles.permissionSheetText}>PeopleHRSync uses your current GPS location to securely record this attendance action.</Text>
+            {!!locationPermissionRequest?.message && <Text style={styles.permissionSheetError}>{locationPermissionRequest.message}</Text>}
+            {locationPermissionRequest?.canAskAgain ? (
+              <TouchableOpacity style={styles.permissionPrimary} onPress={continueLocationPermission} disabled={isRequestingLocationPermission}>
+                {isRequestingLocationPermission ? <ActivityIndicator color={colors.white} /> : <Text style={styles.permissionPrimaryText}>Continue</Text>}
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity style={styles.permissionPrimary} onPress={Linking.openSettings}><Text style={styles.permissionPrimaryText}>Open Settings</Text></TouchableOpacity>
+            )}
+            <TouchableOpacity style={styles.permissionSecondary} onPress={cancelLocationPermission}><Text style={styles.permissionSecondaryText}>Not now</Text></TouchableOpacity>
+          </SafeAreaView>
+        </View>
+      </Modal>
 
       <Modal visible={isCheckingIn || isCheckingOut} transparent animationType="fade">
         <View style={styles.submissionOverlay}>
           <View style={styles.submissionCard} accessibilityLiveRegion="polite">
             <ActivityIndicator color={colors.primary} size="large" />
             <Text style={styles.submissionTitle}>
-              {isCheckingOut ? 'Submitting check-out' : 'Submitting check-in'}
+              {biometricPhase === BIOMETRIC_PHASE.LOCATION || attendanceSubmissionStage === 'location'
+                ? 'Getting location...'
+                : isCheckingOut ? 'Marking check-out...' : 'Marking check-in...'}
             </Text>
-            <Text style={styles.submissionText}>Confirming your location and securely uploading the selfie.</Text>
+            <Text style={styles.submissionText}>
+              {biometricPhase === BIOMETRIC_PHASE.LOCATION || attendanceSubmissionStage === 'location'
+                ? 'Confirming your current location for this attendance attempt.'
+                : 'Securely submitting your verified attendance.'}
+            </Text>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={Boolean(biometricSuccess)} transparent animationType="fade" onRequestClose={() => { setBiometricSuccess(null); setBiometricPhase(BIOMETRIC_PHASE.IDLE); }}>
+        <View style={styles.successOverlay}>
+          <View style={styles.successCard} accessibilityLiveRegion="polite">
+            <View style={styles.successIcon}><Ionicons name="checkmark" size={34} color={colors.white} /></View>
+            <Text style={styles.successTitle}>{biometricSuccess?.title}</Text>
+            <Text style={styles.successText}>{biometricSuccess?.description}</Text>
+            {!!biometricSuccess?.time && <Text style={styles.successTime}>{biometricSuccess.time}</Text>}
+            <TouchableOpacity style={styles.successButton} onPress={() => { setBiometricSuccess(null); setBiometricPhase(BIOMETRIC_PHASE.IDLE); }}><Text style={styles.successButtonText}>{biometricSuccess?.action || 'Done'}</Text></TouchableOpacity>
           </View>
         </View>
       </Modal>
@@ -2647,4 +3135,57 @@ const styles = StyleSheet.create({
     fontWeight: fontWeights.bold,
     color: colors.white,
   },
+  faceStatusNotice: { marginTop: spacing.md, flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.md, borderWidth: 1, borderColor: colors.warning, borderRadius: radii.xl, backgroundColor: colors.warningBackground },
+  faceStatusNoticeActive: { borderColor: colors.success, backgroundColor: colors.successBackground },
+  faceStatusNoticeAlternative: { borderColor: colors.info, backgroundColor: colors.primaryTintSoft },
+  faceStatusIcon: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill, backgroundColor: colors.white },
+  faceStatusIconActive: { backgroundColor: colors.white },
+  faceStatusCopy: { flex: 1, minWidth: 0 },
+  faceStatusTitle: { color: colors.textPrimary, fontSize: fontSizes.sm, fontWeight: fontWeights.extraBold },
+  faceStatusText: { marginTop: 2, color: colors.textSecondary, fontSize: fontSizes.xs, fontWeight: fontWeights.medium, lineHeight: 16 },
+  faceStatusAction: { minHeight: sizes.minTouchTarget, justifyContent: 'center', paddingHorizontal: spacing.md, borderRadius: radii.lg, backgroundColor: colors.primary },
+  faceStatusActionText: { color: colors.white, fontSize: fontSizes.sm, fontWeight: fontWeights.extraBold },
+  consentOverlay: { flex: 1, alignItems: 'center', justifyContent: 'flex-end', backgroundColor: colors.overlay },
+  consentCard: { width: '100%', maxWidth: 560, maxHeight: '90%', paddingHorizontal: spacing.xxl, paddingTop: spacing.sm, paddingBottom: spacing.lg, borderTopLeftRadius: radii.card, borderTopRightRadius: radii.card, backgroundColor: colors.white, ...shadows.modal },
+  sheetHandle: { alignSelf: 'center', width: 42, height: 4, marginBottom: spacing.lg, borderRadius: radii.pill, backgroundColor: colors.disabled },
+  consentHeader: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md },
+  consentIcon: { width: sizes.minTouchTarget, height: sizes.minTouchTarget, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill, backgroundColor: colors.primaryTintSoft },
+  consentTitleCopy: { flex: 1, minWidth: 0 },
+  consentTitle: { color: colors.textPrimary, fontSize: fontSizes.title, fontWeight: fontWeights.extraBold },
+  consentSubtitle: { marginTop: spacing.xs, color: colors.textSecondary, fontSize: fontSizes.base, lineHeight: 20 },
+  consentClose: { width: sizes.minTouchTarget, height: sizes.minTouchTarget, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill, backgroundColor: colors.primaryTintSoft },
+  consentScroll: { marginTop: spacing.lg },
+  consentScrollContent: { paddingBottom: spacing.md },
+  consentSteps: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, marginBottom: spacing.lg },
+  consentStep: { flex: 1, minHeight: sizes.minTouchTarget, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.md, borderRadius: radii.lg, backgroundColor: colors.primaryTintSoft },
+  stepNumber: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill, backgroundColor: colors.primary },
+  stepNumberText: { color: colors.white, fontSize: fontSizes.xs, fontWeight: fontWeights.extraBold },
+  stepText: { flex: 1, color: colors.textPrimary, fontSize: fontSizes.sm, fontWeight: fontWeights.bold },
+  privacyNotice: { gap: spacing.sm, padding: spacing.lg, borderWidth: 1, borderColor: colors.divider, borderRadius: radii.lg, backgroundColor: colors.primaryTintSoft },
+  privacyNoticeTitle: { color: colors.textPrimary, fontSize: fontSizes.body, fontWeight: fontWeights.extraBold },
+  privacyBullet: { color: colors.textSecondary, fontSize: fontSizes.base, lineHeight: 20 },
+  consentCheckboxRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm, paddingTop: spacing.sm },
+  consentCheckboxText: { flex: 1, color: colors.textSecondary, fontSize: fontSizes.base, fontWeight: fontWeights.semibold, lineHeight: 20 },
+  consentActions: { marginTop: spacing.xl, gap: spacing.sm },
+  consentCancel: { minHeight: sizes.minTouchTarget, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xl, borderRadius: radii.lg },
+  consentCancelText: { color: colors.textSecondary, fontSize: fontSizes.base, fontWeight: fontWeights.bold },
+  consentStart: { minHeight: sizes.buttonHeight, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.lg, borderRadius: radii.xl, backgroundColor: colors.primary },
+  consentStartText: { color: colors.white, fontSize: fontSizes.base, fontWeight: fontWeights.extraBold },
+  permissionSheet: { width: '100%', maxWidth: 560, alignItems: 'center', paddingHorizontal: spacing.xxl, paddingTop: spacing.sm, paddingBottom: spacing.xl, borderTopLeftRadius: radii.card, borderTopRightRadius: radii.card, backgroundColor: colors.white, ...shadows.modal },
+  permissionSheetIcon: { width: 56, height: 56, alignItems: 'center', justifyContent: 'center', marginBottom: spacing.md, borderRadius: radii.pill, backgroundColor: colors.primaryTintSoft },
+  permissionSheetTitle: { color: colors.textPrimary, fontSize: fontSizes.title, fontWeight: fontWeights.extraBold, textAlign: 'center' },
+  permissionSheetText: { marginTop: spacing.sm, color: colors.textSecondary, fontSize: fontSizes.base, lineHeight: 20, textAlign: 'center' },
+  permissionSheetError: { marginTop: spacing.md, color: colors.warning, fontSize: fontSizes.sm, fontWeight: fontWeights.semibold, textAlign: 'center' },
+  permissionPrimary: { width: '100%', minHeight: sizes.buttonHeight, alignItems: 'center', justifyContent: 'center', marginTop: spacing.xl, borderRadius: radii.xl, backgroundColor: colors.primary },
+  permissionPrimaryText: { color: colors.white, fontSize: fontSizes.body, fontWeight: fontWeights.extraBold },
+  permissionSecondary: { minHeight: sizes.minTouchTarget, alignItems: 'center', justifyContent: 'center', marginTop: spacing.sm, paddingHorizontal: spacing.xl },
+  permissionSecondaryText: { color: colors.textSecondary, fontSize: fontSizes.base, fontWeight: fontWeights.bold },
+  successOverlay: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.screen, backgroundColor: colors.overlay },
+  successCard: { width: '100%', maxWidth: 420, alignItems: 'center', padding: spacing.screenVertical, borderRadius: radii.compactCard, backgroundColor: colors.white, ...shadows.modal },
+  successIcon: { width: 64, height: 64, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill, backgroundColor: colors.success },
+  successTitle: { marginTop: spacing.lg, color: colors.textPrimary, fontSize: fontSizes.title, fontWeight: fontWeights.extraBold, textAlign: 'center' },
+  successText: { marginTop: spacing.sm, color: colors.textSecondary, fontSize: fontSizes.base, lineHeight: 20, textAlign: 'center' },
+  successTime: { marginTop: spacing.md, color: colors.primary, fontSize: fontSizes.title, fontWeight: fontWeights.extraBold },
+  successButton: { width: '100%', minHeight: sizes.buttonHeight, alignItems: 'center', justifyContent: 'center', marginTop: spacing.xl, borderRadius: radii.xl, backgroundColor: colors.primary },
+  successButtonText: { color: colors.white, fontSize: fontSizes.body, fontWeight: fontWeights.extraBold },
 });

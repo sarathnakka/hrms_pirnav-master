@@ -6,6 +6,10 @@ async function getToken() {
   return session.token;
 }
 
+async function getAttendanceAuthSession() {
+  return getUserSession();
+}
+
 async function requestWithFallback(primaryEndpoint, fallbackEndpoint, requestFactory) {
   try {
     return await requestFactory(primaryEndpoint);
@@ -24,7 +28,7 @@ function toResult(promise, fallbackMessage) {
       success: false,
       message: error.message || fallbackMessage,
       status: error.status,
-      code: error.code,
+      code: error.data?.errorCode || error.data?.ErrorCode || error.code,
       data: error.data,
       isOutcomeUnknown: Boolean(error.isOutcomeUnknown),
     }));
@@ -36,6 +40,7 @@ export function buildAttendanceFormData({
   longitude,
   address = '',
   locationChangeReason = '',
+  verificationId = '',
 }) {
   if (!selfie?.uri) {
     throw new Error('A captured attendance selfie is required.');
@@ -62,19 +67,31 @@ export function buildAttendanceFormData({
     formData.append('LocationChangeReason', String(locationChangeReason).trim());
   }
 
+  const ticket = String(verificationId || '').trim();
+  if (ticket) {
+    formData.append('VerificationId', ticket);
+    formData.append('LivenessVerificationToken', ticket);
+  }
+
   return formData;
 }
 
 export async function checkInAttendance(
-  { selfie, latitude, longitude, address = '' },
+  { selfie, latitude, longitude, address = '', verificationId = '' },
   { onLifecycleEvent } = {}
 ) {
-  const token = await getToken();
-  const payload = buildAttendanceFormData({ selfie, latitude, longitude, address });
+  const authSession = await getAttendanceAuthSession();
+  const token = authSession.token;
+  const payload = buildAttendanceFormData({ selfie, latitude, longitude, address, verificationId });
 
   const result = await toResult(
     requestWithFallback('/api/Attendance/checkin', '/Attendance/checkin', (endpoint) =>
-      apiClient.post(endpoint, payload, { token, timeout: 45000, onLifecycleEvent })
+      apiClient.post(endpoint, payload, {
+        token,
+        authSession,
+        timeout: 45000,
+        onLifecycleEvent,
+      })
     ),
     'Network error performing check-in.'
   );
@@ -93,19 +110,27 @@ export async function checkOutAttendance({
   longitude,
   address = '',
   locationChangeReason = '',
+  verificationId = '',
 }, { onLifecycleEvent } = {}) {
-  const token = await getToken();
+  const authSession = await getAttendanceAuthSession();
+  const token = authSession.token;
   const payload = buildAttendanceFormData({
     selfie,
     latitude,
     longitude,
     address,
     locationChangeReason,
+    verificationId,
   });
 
   const result = await toResult(
     requestWithFallback('/api/Attendance/checkout', '/Attendance/checkout', (endpoint) =>
-      apiClient.post(endpoint, payload, { token, timeout: 45000, onLifecycleEvent })
+      apiClient.post(endpoint, payload, {
+        token,
+        authSession,
+        timeout: 45000,
+        onLifecycleEvent,
+      })
     ),
     'Network error performing check-out.'
   );
