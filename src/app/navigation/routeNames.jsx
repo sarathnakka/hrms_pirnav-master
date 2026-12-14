@@ -5,6 +5,7 @@ export const ROUTES = {
   VERIFY_OTP: 'VerifyOtp',
   RESET_PASSWORD: 'ResetPassword',
   APP_DRAWER: 'AppDrawer',
+  ADMIN_DASHBOARD: 'AdminDashboard',
   MAIN_TABS: 'MainTabs',
   DASHBOARD: 'Dashboard',
   MY_ATTENDANCE: 'MyAttendance',

@@ -7,6 +7,7 @@ import {
   navigateToTeamsFromNotification,
 } from '../../app/navigation/navigationRef';
 import { useAuth } from '../auth/AuthContext';
+import { shouldInitializeEmployeePush } from './pushSessionPolicy';
 import FcmRegistrationDiagnosticsPanel from './FcmRegistrationDiagnosticsPanel';
 import NotificationPermissionOnboardingCard from './NotificationPermissionOnboardingCard';
 import { updateFcmDiagnostics } from './fcmRegistrationDiagnostics';
@@ -29,11 +30,12 @@ export default function PushNotificationManager({
   navigationReady,
   navigationStateVersion,
 }) {
-  const { isAuthenticated, token } = useAuth();
-  const authenticatedRef = useRef(isAuthenticated);
-  const sessionTokenRef = useRef(token || '');
+  const { accountType, isAuthenticated, token } = useAuth();
+  const isEmployeeSession = shouldInitializeEmployeePush(isAuthenticated, accountType);
+  const authenticatedRef = useRef(isEmployeeSession);
+  const sessionTokenRef = useRef(isEmployeeSession ? token || '' : '');
   const navigationReadyRef = useRef(navigationReady);
-  const previousAuthenticatedRef = useRef(isAuthenticated);
+  const previousAuthenticatedRef = useRef(isEmployeeSession);
   const pendingNavigationRef = useRef(null);
   const handledResponseKeysRef = useRef(new Set());
   const tokenInitializationPromiseRef = useRef(null);
@@ -266,9 +268,9 @@ export default function PushNotificationManager({
   }, []);
 
   useEffect(() => {
-    authenticatedRef.current = isAuthenticated;
+    authenticatedRef.current = isEmployeeSession;
     const previousSessionToken = sessionTokenRef.current;
-    const nextSessionToken = isAuthenticated ? String(token || '').trim() : '';
+    const nextSessionToken = isEmployeeSession ? String(token || '').trim() : '';
     sessionTokenRef.current = nextSessionToken;
     navigationReadyRef.current = navigationReady;
 
@@ -277,22 +279,22 @@ export default function PushNotificationManager({
     }
 
     updateFcmDiagnostics(
-      isAuthenticated ? 'AUTH_SESSION_READY' : 'AUTH_SESSION_UNAVAILABLE',
+      isEmployeeSession ? 'AUTH_SESSION_READY' : 'AUTH_SESSION_UNAVAILABLE',
       {
-        employeeAuthenticated: isAuthenticated ? 'Yes' : 'No',
+        employeeAuthenticated: isEmployeeSession ? 'Yes' : 'No',
         jwtAvailable: nextSessionToken ? 'Yes' : 'No',
       }
     );
 
-    if (previousAuthenticatedRef.current && !isAuthenticated) {
+    if (previousAuthenticatedRef.current && !isEmployeeSession) {
       pendingNavigationRef.current = null;
       handledResponseKeysRef.current.clear();
       clearLastNotificationResponse();
     }
 
-    previousAuthenticatedRef.current = isAuthenticated;
+    previousAuthenticatedRef.current = isEmployeeSession;
 
-    if (isAuthenticated && navigationReady) {
+    if (isEmployeeSession && navigationReady) {
       processPendingNavigation();
     }
 
@@ -300,7 +302,7 @@ export default function PushNotificationManager({
       registerForSession(nextSessionToken);
     }
   }, [
-    isAuthenticated,
+    isEmployeeSession,
     navigationReady,
     processPendingNavigation,
     registerForSession,
@@ -313,7 +315,7 @@ export default function PushNotificationManager({
   }, [navigationReady, navigationStateVersion, processPendingNavigation]);
 
   useEffect(() => {
-    if (!isAuthenticated) {
+    if (!isEmployeeSession) {
       return undefined;
     }
 
@@ -348,7 +350,7 @@ export default function PushNotificationManager({
       foregroundSubscription.remove();
       responseSubscription.remove();
     };
-  }, [handleResponse, isAuthenticated, registerCurrentDevice, registerForSession]);
+  }, [handleResponse, isEmployeeSession, registerCurrentDevice, registerForSession]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
@@ -362,7 +364,7 @@ export default function PushNotificationManager({
 
   return (
     <>
-      {isAuthenticated ? <NotificationPermissionOnboardingCard /> : null}
+      {isEmployeeSession ? <NotificationPermissionOnboardingCard /> : null}
       <FcmRegistrationDiagnosticsPanel />
     </>
   );

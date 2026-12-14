@@ -21,7 +21,13 @@ import BackgroundGrid from '../../../shared/components/BackgroundGrid';
 import LogoHeader from '../../../shared/components/LogoHeader';
 import { colors, fontSizes, fontWeights, radii, shadows, sizes, spacing } from '../../../theme';
 import { useAuth } from '../AuthContext';
-import { loginUser } from '../authApi';
+import { ACCOUNT_TYPES } from '../accountTypes';
+import { loginWithResolvedAccountType } from '../authApi';
+import {
+  claimLoginAttempt,
+  invalidateLoginAttempt,
+  releaseLoginAttempt,
+} from '../loginAttempt';
 import {
   clearRememberedCredentials,
   getRememberedCredentials,
@@ -40,6 +46,9 @@ export default function LoginScreen({ navigation }) {
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const slideAnim = useRef(new Animated.Value(30)).current;
   const buttonScale = useRef(new Animated.Value(1)).current;
+  const mountedRef = useRef(true);
+  const loginInFlightRef = useRef(false);
+  const loginAttemptIdRef = useRef(0);
 
   useEffect(() => {
     Animated.parallel([
@@ -48,12 +57,20 @@ export default function LoginScreen({ navigation }) {
     ]).start();
   }, []);
 
+  useEffect(() => () => {
+    mountedRef.current = false;
+    invalidateLoginAttempt(loginInFlightRef, loginAttemptIdRef);
+  }, []);
+
   // Initially empty field values
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [rememberedEmail, setRememberedEmail] = useState('');
+  const [rememberedAccountType, setRememberedAccountType] = useState(null);
   const [isRestoringRememberedLogin, setIsRestoringRememberedLogin] = useState(true);
 
   useEffect(() => {
@@ -65,7 +82,8 @@ export default function LoginScreen({ navigation }) {
 
         if (mounted && remembered.enabled) {
           setEmail(remembered.email);
-          setPassword(remembered.password);
+          setRememberedEmail(String(remembered.email || '').trim().toLowerCase());
+          setRememberedAccountType(remembered.accountTypeHint);
           setRememberMe(true);
         }
       } finally {
@@ -92,33 +110,53 @@ export default function LoginScreen({ navigation }) {
   };
 
   const handleSignIn = async () => {
+    const attemptId = claimLoginAttempt(loginInFlightRef, loginAttemptIdRef);
+    if (!attemptId) return;
+
+    setAuthError('');
     if (!email || !password) {
+      releaseLoginAttempt(loginInFlightRef, loginAttemptIdRef, attemptId);
       Alert.alert('Validation Error', 'Please enter both email and password.');
       return;
     }
 
     setIsLoading(true);
 
-    const result = await loginUser(email, password);
+    try {
+      const normalizedEmail = email.trim().toLowerCase();
+      const preferredAccountType = rememberMe && normalizedEmail === rememberedEmail
+        ? rememberedAccountType
+        : null;
+      const result = await loginWithResolvedAccountType(email, password, {
+        preferredAccountType,
+      });
 
-    setIsLoading(false);
+      if (!mountedRef.current || loginAttemptIdRef.current !== attemptId) return;
 
-    if (result.success) {
-      try {
+      if (result.success) {
         if (rememberMe) {
-          saveRememberedCredentials(email, password).catch(() => {});
+          try {
+            await saveRememberedCredentials(email, result.accountType);
+          } catch {
+            // Remembered-login persistence must not block authentication.
+          }
         } else {
-          clearRememberedCredentials().catch(() => {});
+          try {
+            await clearRememberedCredentials();
+          } catch {
+            // Remembered-login cleanup must not block authentication.
+          }
         }
 
-        await login(result.token, result.data);
-      } catch (error) {
-        Alert.alert('Sign In Failed', error.message);
+        await login(result.token, result.user, result.accountType);
+        return;
       }
-    } else {
+
+      setAuthError(result.message || 'Unable to authenticate. Please check your credentials.');
       const isRoleInactive =
-        result.status === 401 ||
-        (result.message && result.message.toLowerCase().includes('role is inactive'));
+        result.attemptedAccountType === ACCOUNT_TYPES.EMPLOYEE &&
+        String(result.message || '').trim().toLowerCase() ===
+          'your role is inactive. please contact the administrator.';
 
       const alertTitle = isRoleInactive ? 'Role Inactive' : 'Sign In Failed';
       const alertMessage = result.message || 'Unable to authenticate. Please check your credentials.';
@@ -136,6 +174,18 @@ export default function LoginScreen({ navigation }) {
           ];
 
       Alert.alert(alertTitle, alertMessage, alertButtons);
+    } catch (error) {
+      if (!mountedRef.current || loginAttemptIdRef.current !== attemptId) return;
+      const message = error?.message || 'Unable to sign in. Please try again.';
+      setAuthError(message);
+      Alert.alert('Sign In Failed', message);
+    } finally {
+      if (
+        mountedRef.current &&
+        releaseLoginAttempt(loginInFlightRef, loginAttemptIdRef, attemptId)
+      ) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -158,6 +208,12 @@ export default function LoginScreen({ navigation }) {
             <Text style={[styles.titleText, isSmallDevice && { fontSize: 19 }]}>
               Sign in to PeopleHRSync
             </Text>
+
+            {authError ? (
+              <Text style={styles.authError} accessibilityRole="alert">
+                {authError}
+              </Text>
+            ) : null}
 
             {/* Email Field */}
             <View style={styles.inputGroup}>
@@ -320,6 +376,13 @@ const styles = StyleSheet.create({
     color: colors.textHeading,
     marginBottom: 20,
     letterSpacing: -0.3,
+  },
+  authError: {
+    marginTop: -spacing.md,
+    marginBottom: spacing.xxl,
+    color: colors.error,
+    fontSize: 12,
+    fontWeight: '600',
   },
   inputGroup: {
     marginBottom: 18,
