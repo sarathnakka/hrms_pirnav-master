@@ -296,12 +296,16 @@ test('selected permission data clears on role or employee changes and stale requ
   assert.match(source, /requestRef\.current === requestId/g);
 });
 
-test('dashboard exposes only implemented Phase 2 launch routes', () => {
+test('dashboard preserves Phase 2 and exposes implemented Phase 3 launch routes', () => {
   const source = fs.readFileSync(adminFile('AdminDashboardScreen.jsx'), 'utf8');
-  assert.match(source, /module\.moduleName === 'Roles'/);
+  assert.match(source, /Roles: ROUTES\.ADMIN_ROLES/);
   assert.match(source, /ROUTES\.ADMIN_ROLES/);
-  assert.match(source, /module\.moduleName === 'Screen Permissions'/);
+  assert.match(source, /'Screen Permissions': ROUTES\.ADMIN_PERMISSION_ROLES/);
   assert.match(source, /ROUTES\.ADMIN_PERMISSION_ROLES/);
+  assert.match(source, /Employees: ROUTES\.ADMIN_EMPLOYEES/);
+  assert.match(source, /Attendance: ROUTES\.ADMIN_ATTENDANCE/);
+  assert.match(source, /'Leave Management': ROUTES\.ADMIN_LEAVE/);
+  assert.match(source, /Notifications: ROUTES\.ADMIN_NOTIFICATIONS/);
   assert.match(source, /Coming later/);
 });
 

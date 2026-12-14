@@ -305,7 +305,8 @@ test('Admin dashboard clears state on logout and keeps unimplemented modules non
   assert.equal(source.includes('Promise.allSettled'), true);
   assert.equal(moduleRow.includes('const Container = onPress ? TouchableOpacity : View'), true);
   assert.equal(moduleRow.includes('Coming later'), true);
-  assert.equal(source.includes("module.moduleName === 'Roles'"), true);
-  assert.equal(source.includes("module.moduleName === 'Screen Permissions'"), true);
-  assert.equal(source.includes(': undefined}'), true);
+  assert.equal(source.includes("Roles: ROUTES.ADMIN_ROLES"), true);
+  assert.equal(source.includes("'Screen Permissions': ROUTES.ADMIN_PERMISSION_ROLES"), true);
+  assert.equal(source.includes("Employees: ROUTES.ADMIN_EMPLOYEES"), true);
+  assert.equal(source.includes('IMPLEMENTED_ADMIN_MODULE_ROUTES[module.moduleName]'), true);
 });

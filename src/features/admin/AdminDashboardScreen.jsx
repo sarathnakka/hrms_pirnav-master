@@ -215,6 +215,15 @@ function ModuleRow({ module, onPress }) {
   );
 }
 
+const IMPLEMENTED_ADMIN_MODULE_ROUTES = Object.freeze({
+  Roles: ROUTES.ADMIN_ROLES,
+  'Screen Permissions': ROUTES.ADMIN_PERMISSION_ROLES,
+  Employees: ROUTES.ADMIN_EMPLOYEES,
+  Attendance: ROUTES.ADMIN_ATTENDANCE,
+  'Leave Management': ROUTES.ADMIN_LEAVE,
+  Notifications: ROUTES.ADMIN_NOTIFICATIONS,
+});
+
 export default function AdminDashboardScreen({ navigation }) {
   const { accountType, user, token, logout } = useAuth();
   const {
@@ -624,11 +633,9 @@ export default function AdminDashboardScreen({ navigation }) {
                 <ModuleRow
                   key={module.moduleId || module.moduleName}
                   module={module}
-                  onPress={module.moduleName === 'Roles'
-                    ? () => navigation.navigate(ROUTES.ADMIN_ROLES)
-                    : module.moduleName === 'Screen Permissions'
-                      ? () => navigation.navigate(ROUTES.ADMIN_PERMISSION_ROLES)
-                      : undefined}
+                  onPress={IMPLEMENTED_ADMIN_MODULE_ROUTES[module.moduleName]
+                    ? () => navigation.navigate(IMPLEMENTED_ADMIN_MODULE_ROUTES[module.moduleName])
+                    : undefined}
                 />
               ))}
             </View>
