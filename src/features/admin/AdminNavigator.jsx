@@ -17,6 +17,10 @@ import { AdminDepartmentsScreen, AdminHolidaysScreen, AdminTeamsScreen } from '.
 import { AdminAssetsScreen, AdminClientsScreen, AdminProjectsScreen } from './AdminPhase4BScreens';
 import { AdminOnboardingScreen, AdminTicketsScreen } from './AdminPhase4CScreens';
 import { ADMIN_PHASE4_MODULES } from './adminPhase4Model';
+import AdminAuditLogsScreen from './AdminAuditLogsScreen';
+import AdminFaceIdentityScreen from './AdminFaceIdentityScreen';
+import AdminPayrollScreen from './AdminPayrollScreen';
+import { ADMIN_PHASE5_MODULES } from './adminPhase5Model';
 import {
   AdminEmployeePermissionsScreen,
   AdminRoleEmployeesScreen,
@@ -49,6 +53,9 @@ const GuardedAdminProjects = guardedScreen(AdminProjectsScreen, ADMIN_PHASE4_MOD
 const GuardedAdminAssets = guardedScreen(AdminAssetsScreen, ADMIN_PHASE4_MODULES.ASSETS);
 const GuardedAdminTickets = guardedScreen(AdminTicketsScreen, ADMIN_PHASE4_MODULES.TICKETS);
 const GuardedAdminOnboarding = guardedScreen(AdminOnboardingScreen, ADMIN_PHASE4_MODULES.ONBOARDING);
+const GuardedAdminPayroll = guardedScreen(AdminPayrollScreen, ADMIN_PHASE5_MODULES.PAYROLL);
+const GuardedAdminFaceIdentity = guardedScreen(AdminFaceIdentityScreen, ADMIN_PHASE5_MODULES.FACE_IDENTITY);
+const GuardedAdminAuditLogs = guardedScreen(AdminAuditLogsScreen, ADMIN_PHASE5_MODULES.AUDIT_LOGS);
 
 export default function AdminNavigator() {
   return (
@@ -72,6 +79,9 @@ export default function AdminNavigator() {
       <Stack.Screen name={ROUTES.ADMIN_ASSETS} component={GuardedAdminAssets} />
       <Stack.Screen name={ROUTES.ADMIN_TICKETS} component={GuardedAdminTickets} />
       <Stack.Screen name={ROUTES.ADMIN_ONBOARDING} component={GuardedAdminOnboarding} />
+      <Stack.Screen name={ROUTES.ADMIN_PAYROLL} component={GuardedAdminPayroll} />
+      <Stack.Screen name={ROUTES.ADMIN_FACE_IDENTITY} component={GuardedAdminFaceIdentity} />
+      <Stack.Screen name={ROUTES.ADMIN_AUDIT_LOGS} component={GuardedAdminAuditLogs} />
     </Stack.Navigator>
   );
 }

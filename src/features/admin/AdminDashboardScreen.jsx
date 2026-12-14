@@ -230,6 +230,9 @@ const IMPLEMENTED_ADMIN_MODULE_ROUTES = Object.freeze({
   Assets: ROUTES.ADMIN_ASSETS,
   'All Tickets': ROUTES.ADMIN_TICKETS,
   'Onboarding List': ROUTES.ADMIN_ONBOARDING,
+  Payroll: ROUTES.ADMIN_PAYROLL,
+  'Face Identity': ROUTES.ADMIN_FACE_IDENTITY,
+  'Audit Logs': ROUTES.ADMIN_AUDIT_LOGS,
 });
 
 export default function AdminDashboardScreen({ navigation }) {
