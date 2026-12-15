@@ -47,6 +47,7 @@ import {
   normalizeAdminDashboardResponse,
 } from './adminDashboardModel';
 import { useAdminPermissions } from './AdminPermissionContext';
+import { filterSafeAdminModules } from './adminPhase6Policy';
 
 const INITIAL_DATA = Object.freeze({
   overview: null,
@@ -252,6 +253,10 @@ export default function AdminDashboardScreen({ navigation }) {
   const identity = useMemo(
     () => getAdminDashboardIdentity(accountType, token, user),
     [accountType, token, user]
+  );
+  const safeViewableModules = useMemo(
+    () => filterSafeAdminModules(viewableModules),
+    [viewableModules]
   );
   const sessionKey = useMemo(
     () => createAdminDashboardSessionKey(accountType, token, user),
@@ -638,9 +643,9 @@ export default function AdminDashboardScreen({ navigation }) {
               actionLabel="Retry permissions"
               onAction={refreshPermissions}
             />
-          ) : viewableModules.length ? (
+          ) : safeViewableModules.length ? (
             <View style={styles.moduleList}>
-              {viewableModules.map((module) => (
+              {safeViewableModules.map((module) => (
                 <ModuleRow
                   key={module.moduleId || module.moduleName}
                   module={module}

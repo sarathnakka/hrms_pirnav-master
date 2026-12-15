@@ -12,6 +12,7 @@ import {
 } from './authStorage';
 import { ACCOUNT_TYPES, DEFAULT_ACCOUNT_TYPE } from './accountTypes';
 import { isValidStoredSessionIdentity } from './sessionIdentity';
+import { createSessionOperationGate } from './sessionOperationGate';
 import { getMyEmployeeDetails } from '../employees/employeeProfileApi';
 import { normalizeEmployeeProfile } from '../employees/employeeProfileMappers';
 import { SHOULD_INITIALIZE_NATIVE_PUSH } from '../notifications/nativePushConfig';
@@ -94,9 +95,11 @@ export function AuthProvider({ children }) {
   const [isInitializing, setIsInitializing] = useState(true);
   const signingOutRef = useRef(false);
   const mountedRef = useRef(true);
+  const sessionOperationsRef = useRef(createSessionOperationGate());
 
   useEffect(() => () => {
     mountedRef.current = false;
+    sessionOperationsRef.current.begin();
   }, []);
 
   const enrichAuthenticatedUser = useCallback(async (accessToken, currentUser = {}) => {
@@ -117,6 +120,7 @@ export function AuthProvider({ children }) {
   const signOut = useCallback(async ({ reason = 'manual', showMessage = false } = {}) => {
     if (signingOutRef.current) return;
 
+    const operationId = sessionOperationsRef.current.begin();
     signingOutRef.current = true;
     clearSessionTimer();
 
@@ -132,10 +136,11 @@ export function AuthProvider({ children }) {
 
       await clearUserSession();
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && sessionOperationsRef.current.isCurrent(operationId)) {
         setToken(null);
         setUser(null);
         setAccountType(null);
+        setIsInitializing(false);
       }
       signingOutRef.current = false;
     }
@@ -149,16 +154,19 @@ export function AuthProvider({ children }) {
   }, []);
 
   const restoreSession = useCallback(async ({ silentExpired = true } = {}) => {
+    const operationId = sessionOperationsRef.current.begin();
     setIsInitializing(true);
     try {
       await removeLegacyRememberedPassword();
       const session = await getUserSession();
+      if (!sessionOperationsRef.current.isCurrent(operationId)) return;
       if (
         !session.token ||
         isSessionExpired(session) ||
         !isValidStoredSessionIdentity(session.accountType, session.user, session.token)
       ) {
         await clearUserSession();
+        if (!sessionOperationsRef.current.isCurrent(operationId)) return;
         clearSessionTimer();
         setToken(null);
         setUser(null);
@@ -184,13 +192,16 @@ export function AuthProvider({ children }) {
 
       enrichAuthenticatedUser(session.token, session.user)
         .then(async (enrichedUser) => {
-          if (!mountedRef.current) return;
-          setUser(enrichedUser);
+          if (!mountedRef.current || !sessionOperationsRef.current.isCurrent(operationId)) return;
           await updateStoredUser(enrichedUser);
+          if (!mountedRef.current || !sessionOperationsRef.current.isCurrent(operationId)) return;
+          setUser(enrichedUser);
         })
         .catch(() => {});
     } finally {
-      setIsInitializing(false);
+      if (mountedRef.current && sessionOperationsRef.current.isCurrent(operationId)) {
+        setIsInitializing(false);
+      }
     }
   }, [enrichAuthenticatedUser]);
 
@@ -207,7 +218,9 @@ export function AuthProvider({ children }) {
       throw new Error('The authenticated identity could not be verified.');
     }
 
+    const operationId = sessionOperationsRef.current.begin();
     const session = await saveUserSession(accessToken, userData, nextAccountType);
+    if (!mountedRef.current || !sessionOperationsRef.current.isCurrent(operationId)) return;
     resetSessionExpiryGuard();
     setToken(accessToken);
     setUser(userData);
@@ -220,8 +233,9 @@ export function AuthProvider({ children }) {
 
     try {
       const enrichedUser = await enrichAuthenticatedUser(accessToken, userData);
+      if (!mountedRef.current || !sessionOperationsRef.current.isCurrent(operationId)) return;
       await updateStoredUser(enrichedUser);
-      if (mountedRef.current) {
+      if (mountedRef.current && sessionOperationsRef.current.isCurrent(operationId)) {
         setUser(enrichedUser);
       }
     } catch {
@@ -234,10 +248,12 @@ export function AuthProvider({ children }) {
       return user;
     }
 
+    const operationId = sessionOperationsRef.current.current();
     try {
       const enrichedUser = await enrichAuthenticatedUser(token, user || {});
+      if (!mountedRef.current || !sessionOperationsRef.current.isCurrent(operationId)) return user;
       await updateStoredUser(enrichedUser);
-      if (mountedRef.current) {
+      if (mountedRef.current && sessionOperationsRef.current.isCurrent(operationId)) {
         setUser(enrichedUser);
       }
       return enrichedUser;
