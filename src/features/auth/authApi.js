@@ -1,4 +1,6 @@
 import { apiClient } from '../../services/apiClient';
+import { ACCOUNT_TYPES, normalizeAccountType } from './accountTypes';
+import { validateAdminIdentity, validateEmployeeIdentity } from './sessionIdentity';
 
 function toResult(promise, fallbackMessage) {
   return promise
@@ -7,11 +9,24 @@ function toResult(promise, fallbackMessage) {
       success: false,
       message: error.message || fallbackMessage,
       status: error.status,
+      code: error.code,
       data: error.data,
     }));
 }
 
-export async function loginUser(email, password) {
+function extractToken(data) {
+  return (
+    data?.token ||
+    data?.jwt ||
+    data?.accessToken ||
+    data?.jwtToken ||
+    data?.result?.token ||
+    data?.data?.token ||
+    (typeof data === 'string' ? data : null)
+  );
+}
+
+export async function loginEmployee(email, password) {
   const payload = {
     email: email.trim(),
     password,
@@ -25,20 +40,144 @@ export async function loginUser(email, password) {
   if (!result.success) return result;
 
   const data = result.data;
-  const token =
-    data?.token ||
-    data?.jwt ||
-    data?.accessToken ||
-    data?.jwtToken ||
-    data?.result?.token ||
-    data?.data?.token ||
-    (typeof data === 'string' ? data : null);
+  const token = extractToken(data);
+
+  if (!token) {
+    return {
+      success: false,
+      message: 'Login succeeded, but no access token was returned.',
+      code: 'MALFORMED_LOGIN_RESPONSE',
+    };
+  }
+
+  if (!validateEmployeeIdentity(token, data)) {
+    return {
+      success: false,
+      message: 'The Employee identity returned by the server could not be verified.',
+      code: 'MALFORMED_LOGIN_RESPONSE',
+    };
+  }
 
   return {
-    success: Boolean(token),
+    success: true,
     token,
     data,
-    message: token ? undefined : 'Login succeeded, but no access token was returned.',
+    user: data,
+    accountType: ACCOUNT_TYPES.EMPLOYEE,
+  };
+}
+
+export const loginUser = loginEmployee;
+
+export async function loginAdmin(email, password) {
+  const payload = {
+    email: email.trim(),
+    password,
+  };
+  const result = await toResult(
+    apiClient.post('/api/Admin/login', payload, { skipAuth: true }),
+    'Invalid Admin credentials or server error.'
+  );
+
+  if (!result.success) return result;
+
+  const data = result.data;
+  const token = extractToken(data);
+  if (!token) {
+    return {
+      success: false,
+      message: 'Login succeeded, but no access token was returned.',
+      code: 'MALFORMED_LOGIN_RESPONSE',
+    };
+  }
+
+  const identity = validateAdminIdentity(token, data);
+  if (!identity.valid) {
+    return {
+      success: false,
+      message: identity.reason,
+      status: 403,
+      code: 'MALFORMED_LOGIN_RESPONSE',
+    };
+  }
+
+  return {
+    success: true,
+    token,
+    data,
+    user: identity.user,
+    accountType: ACCOUNT_TYPES.ADMIN,
+  };
+}
+
+const ALTERNATE_LOGIN_MESSAGES = new Set([
+  'invalid credentials',
+  'invalid credentials.',
+  'employee not found.',
+]);
+
+function getLoginFailureMessage(result) {
+  return String(
+    result?.data?.message ??
+    result?.data?.Message ??
+    result?.message ??
+    ''
+  ).trim().toLowerCase();
+}
+
+export function shouldTryAlternateLogin(result) {
+  if (!result || result.success || Number(result.status) !== 401) return false;
+  return ALTERNATE_LOGIN_MESSAGES.has(getLoginFailureMessage(result));
+}
+
+function getLoginOrder(preferredAccountType) {
+  return normalizeAccountType(preferredAccountType) === ACCOUNT_TYPES.ADMIN
+    ? [ACCOUNT_TYPES.ADMIN, ACCOUNT_TYPES.EMPLOYEE]
+    : [ACCOUNT_TYPES.EMPLOYEE, ACCOUNT_TYPES.ADMIN];
+}
+
+export async function loginWithResolvedAccountType(
+  email,
+  password,
+  {
+    preferredAccountType = null,
+    employeeLogin = loginEmployee,
+    adminLogin = loginAdmin,
+  } = {}
+) {
+  const order = getLoginOrder(preferredAccountType);
+  const requests = {
+    [ACCOUNT_TYPES.EMPLOYEE]: employeeLogin,
+    [ACCOUNT_TYPES.ADMIN]: adminLogin,
+  };
+
+  for (let index = 0; index < order.length; index += 1) {
+    const attemptedAccountType = order[index];
+    const result = await requests[attemptedAccountType](email, password);
+
+    if (result.success) return result;
+
+    const canTryAlternate = index === 0 && shouldTryAlternateLogin(result);
+    if (!canTryAlternate) {
+      if (index === 1 && shouldTryAlternateLogin(result)) {
+        return {
+          success: false,
+          status: 401,
+          code: 'INVALID_CREDENTIALS',
+          message: 'Invalid email or password.',
+          attemptedAccountType,
+        };
+      }
+
+      return { ...result, attemptedAccountType };
+    }
+  }
+
+  return {
+    success: false,
+    status: 401,
+    code: 'INVALID_CREDENTIALS',
+    message: 'Invalid email or password.',
   };
 }
 

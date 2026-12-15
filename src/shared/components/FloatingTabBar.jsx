@@ -14,6 +14,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ROUTES, VISIBLE_TAB_ROUTES } from '../../app/navigation/routeNames';
 import { useKeyboardTabBarGuard } from '../keyboard/KeyboardTabBarGuard';
 import { colors, fontSizes, fontWeights, radii, shadows, sizes, spacing } from '../../theme';
+import { useEmployeePermissions } from '../../features/permissions/EmployeePermissionContext';
+import { getEmployeeRouteModule } from '../../features/permissions/employeePermissionPolicy';
 
 const TAB_ICONS = {
   [ROUTES.DASHBOARD]: ['grid-outline', 'grid'],
@@ -97,9 +99,14 @@ export default function FloatingTabBar({ state, descriptors, navigation }) {
       subscription?.remove?.();
     };
   }, []);
+  const { canView } = useEmployeePermissions();
 
   const activeRouteName = state.routes[state.index]?.name;
-  const visibleRoutes = state.routes.filter((route) => VISIBLE_TAB_ROUTES.includes(route.name));
+  const visibleRoutes = state.routes.filter((route) => {
+    if (!VISIBLE_TAB_ROUTES.includes(route.name)) return false;
+    const moduleName = getEmployeeRouteModule(route.name);
+    return !moduleName || canView(moduleName);
+  });
   const GlassView = !reduceTransparency ? getGlassViewComponent() : null;
   const BlurView = !reduceTransparency && !GlassView ? getBlurViewComponent() : null;
   const useSolidSurface = reduceTransparency || (!GlassView && !BlurView);
