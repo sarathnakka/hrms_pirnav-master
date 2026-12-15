@@ -11,8 +11,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ROUTES } from '../../app/navigation/routeNames';
 import { useAuth } from '../auth/AuthContext';
-import { useEmployeePermissions } from '../permissions/EmployeePermissionContext';
-import { EMPLOYEE_MODULES } from '../permissions/employeePermissionPolicy';
 import { colors, fontSizes, fontWeights, spacing } from '../../theme';
 import {
   ActivityCard,
@@ -72,7 +70,6 @@ const SECTIONS = [
 
 export default function DashboardScreen({ navigation }) {
   const { token } = useAuth();
-  const { canView } = useEmployeePermissions();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const mountedRef = useRef(true);
@@ -218,17 +215,15 @@ export default function DashboardScreen({ navigation }) {
       {
         label: 'Apply Leave',
         icon: 'airplane',
-        allowed: canView(EMPLOYEE_MODULES.LEAVES),
         onPress: () => navigation.navigate(ROUTES.EMPLOYEE_LEAVES),
       },
       {
         label: 'Mark Attendance',
         icon: 'calendar',
-        allowed: canView(EMPLOYEE_MODULES.ATTENDANCE),
         onPress: () => navigation.navigate(ROUTES.MY_ATTENDANCE),
       },
-    ].filter((action) => action.allowed),
-    [canView, navigation]
+    ],
+    [navigation]
   );
 
   const renderSection = useCallback(
@@ -259,9 +254,7 @@ export default function DashboardScreen({ navigation }) {
           <MetricsGrid
             data={dashboardData}
             loading={loading.dashboard && !loading.refreshing}
-            onTicketsPress={canView(EMPLOYEE_MODULES.TICKETS)
-              ? () => navigation.navigate(ROUTES.MY_TICKETS)
-              : undefined}
+            onTicketsPress={() => navigation.navigate(ROUTES.MY_TICKETS)}
           />
         );
       }
@@ -316,7 +309,6 @@ export default function DashboardScreen({ navigation }) {
       }
 
       if (item === 'holidays') {
-        if (!canView(EMPLOYEE_MODULES.HOLIDAYS)) return null;
         return (
           <HolidaysCard
             holidays={upcomingHolidays}
@@ -335,7 +327,6 @@ export default function DashboardScreen({ navigation }) {
       attendanceData,
       attendanceHasData,
       birthdays,
-      canView,
       chartWidth,
       dashboardData,
       errors,

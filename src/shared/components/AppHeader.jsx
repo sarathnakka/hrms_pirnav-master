@@ -6,8 +6,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ROUTES } from '../../app/navigation/routeNames';
 import { colors, fontSizes, fontWeights, shadows, sizes, spacing } from '../../theme';
-import { useEmployeePermissions } from '../../features/permissions/EmployeePermissionContext';
-import { EMPLOYEE_MODULES } from '../../features/permissions/employeePermissionPolicy';
 
 const iconLogo = require('../../../assets/iconlogo.png');
 
@@ -57,8 +55,6 @@ export default function AppHeader({
 }) {
   const isDashboardHeader = title === 'Dashboard';
   const greetingMeta = getGreetingMeta();
-  const { canView } = useEmployeePermissions();
-  const canViewNotifications = canView(EMPLOYEE_MODULES.NOTIFICATIONS);
 
   const openDrawer = () => {
     if (showBackButton && navigation.canGoBack?.()) {
@@ -117,7 +113,7 @@ export default function AppHeader({
           </Text>
         )}
 
-        {showNotificationButton && canViewNotifications && (
+        {showNotificationButton && (
           <TouchableOpacity
             style={styles.notificationButton}
             onPress={() => navigateToNotifications(navigation)}

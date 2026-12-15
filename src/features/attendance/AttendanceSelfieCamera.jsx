@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Image, Linking, Modal, Platform, StatusBar, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as ImageManipulator from 'expo-image-manipulator';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CommonResolutions, useCameraDevice, useCameraPermission, usePhotoOutput } from 'react-native-vision-camera';
 import { Camera as FaceDetectorCamera } from 'react-native-vision-camera-face-detector';
@@ -36,8 +38,8 @@ const CAPTURE_TIMEOUT_MS = 15000;
 const StableFaceDetectorCamera = React.memo(FaceDetectorCamera);
 
 function devCaptureLog(event, attempt, details = {}) {
-  if (!__DEV__) return;
   console.log('[Attendance Auto Capture]', {
+    platform: Platform.OS,
     event,
     mode: attempt?.mode || 'unknown',
     attemptId: attempt?.id || null,
@@ -47,9 +49,9 @@ function devCaptureLog(event, attempt, details = {}) {
 }
 
 function devCaptureTiming(stage, attempt, details = {}) {
-  if (!__DEV__) return;
   const startedAt = attempt?.timingStartedAt || Date.now();
   console.info('[Attendance Biometric Timing]', {
+    platform: Platform.OS,
     mode: attempt?.mode || 'unknown',
     stage,
     elapsedMs: Math.max(0, Date.now() - startedAt),
@@ -85,7 +87,12 @@ export default function AttendanceSelfieCamera({ visible, type, mode = 'verifica
 
   const device = useCameraDevice('front');
   const { hasPermission, canRequestPermission, requestPermission } = useCameraPermission();
-  const photoOutput = usePhotoOutput({ targetResolution: CommonResolutions.FHD_4_3, quality: 0.84, qualityPrioritization: 'balanced' });
+  const photoOutput = usePhotoOutput({
+    targetResolution: CommonResolutions.FHD_4_3,
+    containerFormat: 'jpeg',
+    quality: 0.84,
+    qualityPrioritization: 'balanced',
+  });
   const cameraOutputs = useMemo(() => [photoOutput], [photoOutput]);
 
   const [appState, setAppState] = useState(AppState.currentState);
@@ -238,19 +245,76 @@ export default function AttendanceSelfieCamera({ visible, type, mode = 'verifica
         { flashMode: 'off', enableShutterSound: false },
         {}
       );
-      devCaptureLog('take-photo-resolved', attempt);
+      devCaptureLog('take-photo-resolved', attempt, {
+        containerFormat: photo?.containerFormat || null,
+        width: photo?.width || null,
+        height: photo?.height || null,
+        orientation: photo?.orientation || null,
+        isMirrored: photo?.isMirrored ?? null,
+        hasFilePath: Boolean(photo?.filePath),
+      });
       devCaptureTiming('capture-end', attempt, { durationMs: Date.now() - captureStartedAt });
       onNativePhotoSettled?.();
     } catch (error) {
       onNativePhotoSettled?.();
+      console.log('[Attendance Auto Capture Error]', {
+        platform: Platform.OS,
+        stage: 'take-photo',
+        mode: attempt?.mode || 'unknown',
+        attemptId: attempt?.id || null,
+        message: error?.message || 'unknown',
+      });
       devCaptureLog('take-photo-rejected', attempt, { message: error?.message || 'unknown' });
       throw error;
     }
-    const uri = getPhotoUri(photo);
-    if (!uri) throw new Error('The captured selfie could not be prepared.');
+    const rawUri = getPhotoUri(photo);
+    if (!rawUri) throw new Error('The captured selfie could not be prepared.');
     const preparationStartedAt = Date.now();
     devCaptureTiming('selfie-preparation-start', attempt);
-    const prepared = await prepareAttendanceSelfie({ uri }, type);
+    let sourceUri = rawUri;
+    let manipulatedUri = '';
+    const isNonJpeg = (photo?.containerFormat && photo.containerFormat !== 'jpeg') || /\.hei[cf]$/i.test(rawUri);
+    if (Platform.OS === 'ios' || isNonJpeg) {
+      try {
+        devCaptureLog('jpeg-normalization-start', attempt, { isNonJpeg });
+        const manipulated = await ImageManipulator.manipulateAsync(
+          rawUri,
+          [],
+          { compress: 0.84, format: ImageManipulator.SaveFormat.JPEG }
+        );
+        if (manipulated?.uri) {
+          manipulatedUri = manipulated.uri;
+          sourceUri = manipulated.uri;
+          devCaptureLog('jpeg-normalization-done', attempt, {
+            width: manipulated?.width || null,
+            height: manipulated?.height || null,
+          });
+        }
+      } catch (manipulationError) {
+        console.log('[Attendance Auto Capture Error]', {
+          platform: Platform.OS,
+          stage: 'jpeg-normalization',
+          mode: attempt?.mode || 'unknown',
+          attemptId: attempt?.id || null,
+          isNonJpeg,
+          message: manipulationError?.message || 'unknown',
+        });
+        if (isNonJpeg) {
+          throw manipulationError;
+        }
+      }
+    }
+    let prepared;
+    try {
+      prepared = await prepareAttendanceSelfie({ uri: sourceUri }, type);
+    } finally {
+      if (manipulatedUri && manipulatedUri !== prepared?.uri) {
+        FileSystem.deleteAsync(manipulatedUri, { idempotent: true }).catch(() => undefined);
+      }
+      if (rawUri && rawUri !== prepared?.uri && rawUri !== manipulatedUri) {
+        FileSystem.deleteAsync(rawUri, { idempotent: true }).catch(() => undefined);
+      }
+    }
     devCaptureLog('selfie-prepared', attempt);
     devCaptureTiming('selfie-preparation-end', attempt, {
       durationMs: Date.now() - preparationStartedAt,
@@ -383,26 +447,35 @@ export default function AttendanceSelfieCamera({ visible, type, mode = 'verifica
       });
 
       if (outcome.status === 'stale') {
+        devCaptureLog('capture-outcome-stale', attempt);
         return;
       }
       if (outcome.status === 'success') {
         markAutoCaptureCompleted(attempt);
+        devCaptureLog('capture-outcome-success', attempt);
         return;
       }
 
       handedOffRef.current = false;
       selfieRef.current = null;
       await removeAttendanceSelfie(outcome.selfie);
+      if (!mountedRef.current || !visibleRef.current) return;
       setIsFaceReady(false);
       markAutoCaptureFailed(attempt);
       setCaptureStage(CAPTURE_STAGE.ERROR);
       setAlignmentMessage('Selfie verification needs another try.');
       setError(outcome.result?.message || 'Face verification failed. Please try again.');
+      devCaptureLog('capture-outcome-failed', attempt, {
+        status: outcome.result?.status || null,
+        code: outcome.result?.code || null,
+        message: outcome.result?.message || 'unknown',
+      });
     } catch (captureError) {
       handedOffRef.current = false;
       const pending = selfieRef.current;
       selfieRef.current = null;
       await removeAttendanceSelfie(pending);
+      if (!mountedRef.current || !visibleRef.current) return;
       setIsFaceReady(false);
       markAutoCaptureFailed(attempt);
       setCaptureStage(CAPTURE_STAGE.ERROR);
@@ -410,18 +483,28 @@ export default function AttendanceSelfieCamera({ visible, type, mode = 'verifica
       setError(captureError?.code === 'CAPTURE_TIMEOUT'
         ? 'Selfie capture took too long. Please retry.'
         : "Couldn't capture your selfie. Please try again.");
-      if (__DEV__) console.warn('[Attendance Face Capture]', { message: captureError?.message, mode });
+      console.log('[Attendance Auto Capture Error]', {
+        platform: Platform.OS,
+        stage: 'capture-biometric',
+        mode,
+        attemptId: attempt?.id || null,
+        code: captureError?.code || null,
+        message: captureError?.message || 'unknown',
+      });
     } finally {
       stopCaptureWatchdog();
       captureLockRef.current = false;
-      setIsCapturing(false);
-      setIsProcessing(false);
+      if (mountedRef.current) {
+        setIsCapturing(false);
+        setIsProcessing(false);
+      }
     }
   }, [capturePhoto, isRegistration, mode, onBiometricCapture]);
 
   captureBiometricRef.current = captureBiometric;
 
   const handleFacesDetected = useCallback((faces) => {
+    if (!mountedRef.current || !visibleRef.current) return;
     if (isManualRef.current || !guideFrameRef.current) return;
     const attempt = attemptRef.current;
     if (
@@ -430,72 +513,84 @@ export default function AttendanceSelfieCamera({ visible, type, mode = 'verifica
       !attempt ||
       attempt.phase !== AUTO_CAPTURE_PHASE.DETECTING
     ) return;
-    const timestamp = Date.now();
-    lastFaceResultAtRef.current = timestamp;
-    const result = processAutoCaptureSample({
-      attempt,
-      currentSessionId: sessionRef.current,
-      alignmentState: alignmentRef.current,
-      blinkState: blinkRef.current,
-      faces,
-      guideFrame: guideFrameRef.current,
-      timestamp,
-    });
-    if (result.ignored) return;
-    const { alignment, blink, completedThisFrame, claim, previousBlinkCount } = result;
-    alignmentRef.current = alignment;
-    blinkRef.current = blink;
-    setIsFaceReady((value) => value === alignment.ready ? value : alignment.ready);
-    setBlinkCount((value) => value === blink.blinkCount ? value : blink.blinkCount);
-    const message = alignment.ready ? blink.instruction : alignment.message;
-    setAlignmentMessage((value) => value === message ? value : message);
-    if (previousBlinkCount !== blink.blinkCount || completedThisFrame) {
-      devCaptureLog('blink-transition', attempt, {
-        previousBlinkCount,
-        nextBlinkCount: blink.blinkCount,
-        completedThisFrame,
-        alignmentReady: alignment.ready,
+    try {
+      const timestamp = Date.now();
+      lastFaceResultAtRef.current = timestamp;
+      const result = processAutoCaptureSample({
+        attempt,
+        currentSessionId: sessionRef.current,
+        alignmentState: alignmentRef.current,
+        blinkState: blinkRef.current,
+        faces,
+        guideFrame: guideFrameRef.current,
+        timestamp,
+      });
+      if (result.ignored) return;
+      const { alignment, blink, completedThisFrame, claim, previousBlinkCount } = result;
+      alignmentRef.current = alignment;
+      blinkRef.current = blink;
+      setIsFaceReady((value) => value === alignment.ready ? value : alignment.ready);
+      setBlinkCount((value) => value === blink.blinkCount ? value : blink.blinkCount);
+      const message = alignment.ready ? blink.instruction : alignment.message;
+      setAlignmentMessage((value) => value === message ? value : message);
+      if (previousBlinkCount !== blink.blinkCount || completedThisFrame) {
+        devCaptureLog('blink-transition', attempt, {
+          previousBlinkCount,
+          nextBlinkCount: blink.blinkCount,
+          completedThisFrame,
+          alignmentReady: alignment.ready,
+          cameraReady: attempt.cameraReady,
+          mounted: mountedRef.current,
+          captureLock: captureLockRef.current,
+        });
+      }
+      if (!completedThisFrame) return;
+
+      attempt.timingStartedAt = timestamp;
+      devCaptureTiming('blink-complete', attempt);
+
+      devCaptureLog('auto-capture-claim', attempt, {
+        claimed: claim.claimed,
+        queued: claim.queued,
+        reason: claim.reason,
         cameraReady: attempt.cameraReady,
         mounted: mountedRef.current,
         captureLock: captureLockRef.current,
       });
-    }
-    if (!completedThisFrame) return;
+      if (!claim.claimed) return;
 
-    attempt.timingStartedAt = timestamp;
-    devCaptureTiming('blink-complete', attempt);
-
-    devCaptureLog('auto-capture-claim', attempt, {
-      claimed: claim.claimed,
-      queued: claim.queued,
-      reason: claim.reason,
-      cameraReady: attempt.cameraReady,
-      mounted: mountedRef.current,
-      captureLock: captureLockRef.current,
-    });
-    if (!claim.claimed) return;
-
-    captureLockRef.current = true;
-    setCaptureStage(CAPTURE_STAGE.CAPTURING);
-    setAlignmentMessage('Capturing selfie...');
-    if (claim.queued) {
-      clearTimeout(queueWatchdogRef.current);
-      queueWatchdogRef.current = setTimeout(() => {
-        if (attemptRef.current !== attempt || attempt.phase !== AUTO_CAPTURE_PHASE.CAPTURE_QUEUED) return;
-        markAutoCaptureFailed(attempt);
-        captureLockRef.current = false;
-        setIsFaceReady(false);
-        setCaptureStage(CAPTURE_STAGE.ERROR);
-        setAlignmentMessage('Camera is not ready.');
-        setError('The camera did not become ready. Please retry.');
-        devCaptureLog('queued-capture-timeout', attempt, { reason: 'camera-start-timeout' });
-      }, CAPTURE_TIMEOUT_MS);
-    } else {
-      setTimeout(() => captureBiometricRef.current?.(), 0);
+      captureLockRef.current = true;
+      setCaptureStage(CAPTURE_STAGE.CAPTURING);
+      setAlignmentMessage('Capturing selfie...');
+      if (claim.queued) {
+        clearTimeout(queueWatchdogRef.current);
+        queueWatchdogRef.current = setTimeout(() => {
+          if (attemptRef.current !== attempt || attempt.phase !== AUTO_CAPTURE_PHASE.CAPTURE_QUEUED) return;
+          markAutoCaptureFailed(attempt);
+          captureLockRef.current = false;
+          if (!mountedRef.current || !visibleRef.current) return;
+          setIsFaceReady(false);
+          setCaptureStage(CAPTURE_STAGE.ERROR);
+          setAlignmentMessage('Camera is not ready.');
+          setError('The camera did not become ready. Please retry.');
+          devCaptureLog('queued-capture-timeout', attempt, { reason: 'camera-start-timeout' });
+        }, CAPTURE_TIMEOUT_MS);
+      } else {
+        setTimeout(() => captureBiometricRef.current?.(), 0);
+      }
+    } catch (faceProcessingError) {
+      console.log('[Attendance Auto Capture Error]', {
+        platform: Platform.OS,
+        stage: 'onFacesDetected',
+        mode: attempt?.mode || 'unknown',
+        attemptId: attempt?.id || null,
+        message: faceProcessingError?.message || 'unknown',
+      });
     }
   }, []);
 
   const handleCameraStarted = useCallback(() => {
+    if (!mountedRef.current || !visibleRef.current) return;
     setInitializationError('');
     setIsCameraReady(true);
     const attempt = attemptRef.current;
@@ -504,6 +599,7 @@ export default function AttendanceSelfieCamera({ visible, type, mode = 'verifica
       cameraReady: true,
       mounted: mountedRef.current,
       captureLock: captureLockRef.current,
+      hasDevice: Boolean(device),
     });
     const promotion = promoteQueuedAutoCapture(attempt, sessionRef.current);
     if (promotion.promoted) {
@@ -511,12 +607,21 @@ export default function AttendanceSelfieCamera({ visible, type, mode = 'verifica
       devCaptureLog('queued-capture-promoted', attempt, { reason: promotion.reason });
       setTimeout(() => captureBiometricRef.current?.(), 0);
     }
-  }, []);
+  }, [device]);
 
   const handleCameraError = useCallback((cameraError) => {
+    if (!mountedRef.current) return;
     setIsCameraReady(false);
     setAutoCaptureCameraReady(attemptRef.current, false);
-    setInitializationError(cameraError?.message || 'Unable to initialize the front camera.');
+    const message = cameraError?.message || 'Unable to initialize the front camera.';
+    console.log('[Attendance Auto Capture Error]', {
+      platform: Platform.OS,
+      stage: 'camera-error',
+      mode: attemptRef.current?.mode || 'unknown',
+      attemptId: attemptRef.current?.id || null,
+      message,
+    });
+    setInitializationError(message);
   }, []);
 
   const retryBiometric = useCallback(() => {
@@ -701,11 +806,13 @@ export default function AttendanceSelfieCamera({ visible, type, mode = 'verifica
       presentationStyle="fullScreen"
       statusBarTranslucent
       navigationBarTranslucent
+      onShow={() => devCaptureLog('modal-shown', attemptRef.current, { visible: visibleRef.current })}
+      onDismiss={() => devCaptureLog('modal-dismissed', attemptRef.current, { visible: visibleRef.current })}
       onRequestClose={close}
     >
       {visible ? <StatusBar barStyle="light-content" translucent backgroundColor="transparent" /> : null}
       <View style={styles.screen} onLayout={handleCameraLayout}>
-        {hasPermission && device && !initializationError && !selfie ? (
+        {visible && hasPermission && device && !initializationError && !selfie ? (
           <StableFaceDetectorCamera
             style={StyleSheet.absoluteFill}
             device={device}

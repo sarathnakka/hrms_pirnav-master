@@ -105,14 +105,14 @@ export default function ForgotPasswordScreen({ route, navigation }) {
                 <Ionicons name="arrow-back" size={18} color={colors.primary} />
                 <Text style={styles.backButtonText}>Back</Text>
               </TouchableOpacity>
-              <Text style={styles.welcomeTag}>EMPLOYEE PASSWORD RECOVERY</Text>
+              <Text style={styles.welcomeTag}>PASSWORD RECOVERY</Text>
             </View>
 
             <Text style={[styles.titleText, isSmallDevice && { fontSize: 19 }]}>
               Forgot Password?
             </Text>
             <Text style={styles.subtitleText}>
-              Enter your registered Employee email address and we'll send a secure OTP to continue. Admins should use the web portal or contact Super Admin.
+              Enter your registered email address and we'll send a secure OTP to continue.
             </Text>
 
             {/* Email Address Field */}

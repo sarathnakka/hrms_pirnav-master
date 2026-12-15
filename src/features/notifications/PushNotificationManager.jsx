@@ -7,9 +7,6 @@ import {
   navigateToTeamsFromNotification,
 } from '../../app/navigation/navigationRef';
 import { useAuth } from '../auth/AuthContext';
-import { shouldInitializeEmployeePush } from './pushSessionPolicy';
-import { useEmployeePermissions } from '../permissions/EmployeePermissionContext';
-import { EMPLOYEE_MODULES } from '../permissions/employeePermissionPolicy';
 import FcmRegistrationDiagnosticsPanel from './FcmRegistrationDiagnosticsPanel';
 import NotificationPermissionOnboardingCard from './NotificationPermissionOnboardingCard';
 import { updateFcmDiagnostics } from './fcmRegistrationDiagnostics';
@@ -32,13 +29,11 @@ export default function PushNotificationManager({
   navigationReady,
   navigationStateVersion,
 }) {
-  const { accountType, isAuthenticated, token } = useAuth();
-  const { canView } = useEmployeePermissions();
-  const isEmployeeSession = shouldInitializeEmployeePush(isAuthenticated, accountType);
-  const authenticatedRef = useRef(isEmployeeSession);
-  const sessionTokenRef = useRef(isEmployeeSession ? token || '' : '');
+  const { isAuthenticated, token } = useAuth();
+  const authenticatedRef = useRef(isAuthenticated);
+  const sessionTokenRef = useRef(token || '');
   const navigationReadyRef = useRef(navigationReady);
-  const previousAuthenticatedRef = useRef(isEmployeeSession);
+  const previousAuthenticatedRef = useRef(isAuthenticated);
   const pendingNavigationRef = useRef(null);
   const handledResponseKeysRef = useRef(new Set());
   const tokenInitializationPromiseRef = useRef(null);
@@ -232,18 +227,6 @@ export default function PushNotificationManager({
       return;
     }
 
-    if (!canView(EMPLOYEE_MODULES.TEAMS)) {
-      updateFcmDiagnostics('NOTIFICATION_TARGET_UNSUPPORTED', {
-        notificationType: routing.type,
-        notificationScreen: routing.screen,
-        notificationTarget: 'Teams',
-        navigationStatus: 'Permission denied',
-      });
-      if (responseKey) handledResponseKeysRef.current.add(responseKey);
-      clearLastNotificationResponse();
-      return;
-    }
-
     updateFcmDiagnostics('NOTIFICATION_TARGET_RECOGNIZED', {
       notificationType: routing.type,
       notificationScreen: routing.screen,
@@ -272,7 +255,7 @@ export default function PushNotificationManager({
       navigationStatus: 'Teams queued',
     });
     processPendingNavigation();
-  }, [canView, processPendingNavigation]);
+  }, [processPendingNavigation]);
 
   useEffect(() => {
     updateFcmDiagnostics('MANAGER_MOUNTED', { managerMounted: 'Yes' });
@@ -283,9 +266,9 @@ export default function PushNotificationManager({
   }, []);
 
   useEffect(() => {
-    authenticatedRef.current = isEmployeeSession;
+    authenticatedRef.current = isAuthenticated;
     const previousSessionToken = sessionTokenRef.current;
-    const nextSessionToken = isEmployeeSession ? String(token || '').trim() : '';
+    const nextSessionToken = isAuthenticated ? String(token || '').trim() : '';
     sessionTokenRef.current = nextSessionToken;
     navigationReadyRef.current = navigationReady;
 
@@ -294,22 +277,22 @@ export default function PushNotificationManager({
     }
 
     updateFcmDiagnostics(
-      isEmployeeSession ? 'AUTH_SESSION_READY' : 'AUTH_SESSION_UNAVAILABLE',
+      isAuthenticated ? 'AUTH_SESSION_READY' : 'AUTH_SESSION_UNAVAILABLE',
       {
-        employeeAuthenticated: isEmployeeSession ? 'Yes' : 'No',
+        employeeAuthenticated: isAuthenticated ? 'Yes' : 'No',
         jwtAvailable: nextSessionToken ? 'Yes' : 'No',
       }
     );
 
-    if (previousAuthenticatedRef.current && !isEmployeeSession) {
+    if (previousAuthenticatedRef.current && !isAuthenticated) {
       pendingNavigationRef.current = null;
       handledResponseKeysRef.current.clear();
       clearLastNotificationResponse();
     }
 
-    previousAuthenticatedRef.current = isEmployeeSession;
+    previousAuthenticatedRef.current = isAuthenticated;
 
-    if (isEmployeeSession && navigationReady) {
+    if (isAuthenticated && navigationReady) {
       processPendingNavigation();
     }
 
@@ -317,7 +300,7 @@ export default function PushNotificationManager({
       registerForSession(nextSessionToken);
     }
   }, [
-    isEmployeeSession,
+    isAuthenticated,
     navigationReady,
     processPendingNavigation,
     registerForSession,
@@ -330,7 +313,7 @@ export default function PushNotificationManager({
   }, [navigationReady, navigationStateVersion, processPendingNavigation]);
 
   useEffect(() => {
-    if (!isEmployeeSession) {
+    if (!isAuthenticated) {
       return undefined;
     }
 
@@ -365,7 +348,7 @@ export default function PushNotificationManager({
       foregroundSubscription.remove();
       responseSubscription.remove();
     };
-  }, [handleResponse, isEmployeeSession, registerCurrentDevice, registerForSession]);
+  }, [handleResponse, isAuthenticated, registerCurrentDevice, registerForSession]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
@@ -379,7 +362,7 @@ export default function PushNotificationManager({
 
   return (
     <>
-      {isEmployeeSession ? <NotificationPermissionOnboardingCard /> : null}
+      {isAuthenticated ? <NotificationPermissionOnboardingCard /> : null}
       <FcmRegistrationDiagnosticsPanel />
     </>
   );

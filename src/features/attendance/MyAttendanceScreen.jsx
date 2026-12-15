@@ -8,6 +8,7 @@ import {
   FlatList,
   Linking,
   Modal,
+  Platform,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -60,8 +61,12 @@ import {
 } from './faceRecognitionApi';
 
 function devBiometricStage(event, details) {
-  if (!__DEV__) return;
-  console.log('[Attendance Biometric Stage]', { event, ...details });
+  console.log('[Attendance Biometric Stage]', { platform: Platform.OS, event, ...details });
+}
+
+function waitForIosModalTransition(delayMs = 320) {
+  if (Platform.OS !== 'ios') return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, delayMs));
 }
 
 const DEFAULT_CHECK_IN_START_TIME = '08:55:00';
@@ -500,6 +505,7 @@ export default function MyAttendanceScreen() {
   const attendanceAttemptSequenceRef = useRef(0);
   const checkoutTimingRef = useRef(null);
   const lastCheckoutVerificationIdRef = useRef('');
+  const mountedRef = useRef(true);
 
   const effectiveCheckInStartTime =
     attendanceSettings?.checkInStartTime || DEFAULT_CHECK_IN_START_TIME;
@@ -909,12 +915,16 @@ export default function MyAttendanceScreen() {
     attendanceFlowLockRef.current = false;
 
     setBiometricPhase(BIOMETRIC_PHASE.SUCCESS);
-    setBiometricSuccess({
+    const successPayload = {
       type: 'checkin',
       title: 'Checked in successfully',
       description: 'Your attendance has been recorded.',
       time: hasValidAttendanceTime(rawCheckIn) ? formatTime12h(rawCheckIn) : '',
       action: 'Done',
+    };
+    waitForIosModalTransition().then(() => {
+      if (!mountedRef.current) return;
+      setBiometricSuccess(successPayload);
     });
     refreshAttendanceAfterMutation().then(
       () => onRefreshComplete?.(),
@@ -979,12 +989,16 @@ export default function MyAttendanceScreen() {
       releaseReasonSubmissionLock();
 
       setBiometricPhase(BIOMETRIC_PHASE.SUCCESS);
-      setBiometricSuccess({
+      const successPayload = {
         type: 'checkout',
         title: 'Checked out successfully',
         description: 'Your attendance has been recorded.',
         time: hasValidAttendanceTime(rawCheckOut) ? formatTime12h(rawCheckOut) : '',
         action: 'Done',
+      };
+      waitForIosModalTransition().then(() => {
+        if (!mountedRef.current) return;
+        setBiometricSuccess(successPayload);
       });
 
       refreshAttendanceAfterMutation().then(
@@ -1062,6 +1076,7 @@ export default function MyAttendanceScreen() {
   }, [unconfirmedAttendance]);
 
   useEffect(() => () => {
+    mountedRef.current = false;
     if (attendanceAttemptRef.current) {
       attendanceAttemptRef.current.cancelled = true;
     }
@@ -1308,7 +1323,10 @@ export default function MyAttendanceScreen() {
         } : current);
         return;
       }
+      devBiometricStage('location-permission-granted', { type: request.type });
       setLocationPermissionRequest(null);
+      await waitForIosModalTransition();
+      if (!mountedRef.current) return;
       launchAttendanceCamera(request.type);
     } catch {
       setLocationPermissionRequest((current) => current ? {
@@ -1327,7 +1345,10 @@ export default function MyAttendanceScreen() {
       const permission = await getLocationPermissionStatus();
       if (permission?.status === 'granted' && locationPermissionRequest) {
         const { type } = locationPermissionRequest;
+        devBiometricStage('location-permission-settings-granted', { type });
         setLocationPermissionRequest(null);
+        await waitForIosModalTransition();
+        if (!mountedRef.current) return;
         launchAttendanceCamera(type);
       }
     });
@@ -1369,10 +1390,16 @@ export default function MyAttendanceScreen() {
     beginFaceAttendance('checkout');
   };
 
-  const startFaceRegistration = useCallback(() => {
+  const startFaceRegistration = useCallback(async () => {
     if (!hasBiometricConsent || attendanceFlowLockRef.current) return;
     attendanceFlowLockRef.current = true;
+    devBiometricStage('registration-consent-accepted');
     setIsRegistrationConsentVisible(false);
+    await waitForIosModalTransition();
+    if (!mountedRef.current) {
+      attendanceFlowLockRef.current = false;
+      return;
+    }
     setCameraMode('registration');
     setBiometricPhase(BIOMETRIC_PHASE.DETECTING);
     setSelfieFlowType('registration');
@@ -1389,6 +1416,11 @@ export default function MyAttendanceScreen() {
   const handleSelfieConfirmed = useCallback(async (selfie, verificationId = '', explicitFlowType = '') => {
     const flowType = explicitFlowType || selfieFlowType;
     if (!flowType || !selfie?.uri) return;
+    devBiometricStage('selfie-confirmed', {
+      flowType,
+      hasVerificationId: Boolean(verificationId),
+      selfieSize: Number(selfie?.size || 0),
+    });
     const attempt =
       attendanceAttemptRef.current?.type === flowType
         ? attendanceAttemptRef.current
@@ -1396,14 +1428,18 @@ export default function MyAttendanceScreen() {
     const timing = attempt.timing || createAttendanceTiming(flowType, selfie, { attemptId: attempt.id });
     attachAttendanceLocationTiming(attempt, timing);
     setSelfieFlowType('');
+    await waitForIosModalTransition();
+    if (!mountedRef.current) return;
 
     if (flowType === 'checkin') {
       setIsCheckingIn(true);
       setAttendanceSubmissionStage('location');
       setBiometricPhase(BIOMETRIC_PHASE.LOCATION);
+      let pendingAlert = null;
       try {
         const locResult = await resolveAttendanceLocation(attempt);
         if (!locResult.success) {
+          devBiometricStage('checkin-location-failed', { cancelled: Boolean(locResult.cancelled) });
           timing.mark(locResult.cancelled ? 'cancelled' : 'location-failed');
           removeAttendanceSelfie(selfie);
           cancelAttendanceAttempt(attempt);
@@ -1413,10 +1449,16 @@ export default function MyAttendanceScreen() {
 
         setAttendanceSubmissionStage('submitting');
         setBiometricPhase(BIOMETRIC_PHASE.SUBMITTING);
+        devBiometricStage('checkin-submit-start', { attemptId: attempt.id });
         const res = await checkInAttendance(
           { ...locResult.location, selfie, verificationId },
           { onLifecycleEvent: createRequestLifecycleTiming(timing) }
         );
+        devBiometricStage('checkin-submit-result', {
+          success: res.success === true,
+          status: res.status || null,
+          code: res.code || null,
+        });
         if (res.success) {
           completeCheckInSuccess(res.data, selfie, res.message, () => timing.mark('refresh-complete'));
           timing.mark('confirmed-ui');
@@ -1452,10 +1494,10 @@ export default function MyAttendanceScreen() {
           const pendingAttendance = { type: 'checkin', selfie };
           unconfirmedAttendanceRef.current = pendingAttendance;
           setUnconfirmedAttendance(pendingAttendance);
-          Alert.alert(
+          pendingAlert = [
             'Check-In Status Unconfirmed',
-            'The server did not return a clear result. Verify attendance status before trying again.'
-          );
+            'The server did not return a clear result. Verify attendance status before trying again.',
+          ];
           return;
         }
 
@@ -1463,10 +1505,16 @@ export default function MyAttendanceScreen() {
         removeAttendanceSelfie(selfie);
         cancelAttendanceAttempt(attempt);
         attendanceFlowLockRef.current = false;
-        Alert.alert('Check-In Failed', res.message || 'Unable to check in. Please try again.');
+        pendingAlert = ['Check-In Failed', res.message || 'Unable to check in. Please try again.'];
       } finally {
-        setIsCheckingIn(false);
-        setAttendanceSubmissionStage('');
+        if (mountedRef.current) {
+          setIsCheckingIn(false);
+          setAttendanceSubmissionStage('');
+        }
+        if (pendingAlert) {
+          await waitForIosModalTransition();
+          if (mountedRef.current) Alert.alert(pendingAlert[0], pendingAlert[1]);
+        }
       }
       return;
     }
@@ -1480,9 +1528,12 @@ export default function MyAttendanceScreen() {
     lastCheckoutVerificationIdRef.current = verificationId;
     setLastCheckoutVerificationId(verificationId);
 
+    let pendingCheckoutModal = null;
+    let pendingCheckoutAlert = null;
     try {
       const locResult = await resolveAttendanceLocation(attempt);
       if (!locResult.success) {
+        devBiometricStage('checkout-location-failed', { cancelled: Boolean(locResult.cancelled) });
         lastCheckoutSelfieRef.current = null;
         setLastCheckoutSelfie(null);
         lastCheckoutVerificationIdRef.current = '';
@@ -1498,10 +1549,17 @@ export default function MyAttendanceScreen() {
       setLastCapturedLocation(locResult.location);
       setAttendanceSubmissionStage('submitting');
       setBiometricPhase(BIOMETRIC_PHASE.SUBMITTING);
+      devBiometricStage('checkout-submit-start', { attemptId: attempt.id });
       const res = await checkOutAttendance(
         { ...locResult.location, selfie, verificationId },
         { onLifecycleEvent: createRequestLifecycleTiming(timing) }
       );
+      devBiometricStage('checkout-submit-result', {
+        success: res.success === true,
+        requiresReason: res.requiresReason === true,
+        status: res.status || null,
+        code: res.code || null,
+      });
 
       if (res.success) {
         completeReasonCheckoutSuccess(
@@ -1526,7 +1584,7 @@ export default function MyAttendanceScreen() {
         timing.mark('location-reason-required');
         setReasonSubmissionError('');
         setReasonSubmissionState(REASON_SUBMISSION_STATE.IDLE);
-        setIsReasonModalVisible(true);
+        pendingCheckoutModal = 'reason';
         return;
       }
 
@@ -1558,10 +1616,10 @@ export default function MyAttendanceScreen() {
         const pendingAttendance = { type: 'checkout', selfie };
         unconfirmedAttendanceRef.current = pendingAttendance;
         setUnconfirmedAttendance(pendingAttendance);
-        Alert.alert(
+        pendingCheckoutAlert = [
           'Check-Out Status Unconfirmed',
-          'The server did not return a clear result. Verify attendance status before trying again.'
-        );
+          'The server did not return a clear result. Verify attendance status before trying again.',
+        ];
         return;
       }
 
@@ -1575,10 +1633,19 @@ export default function MyAttendanceScreen() {
       checkoutTimingRef.current = null;
       cancelAttendanceAttempt(attempt);
       attendanceFlowLockRef.current = false;
-      Alert.alert('Check-Out Failed', res.message || 'Unable to check out. Please try again.');
+      pendingCheckoutAlert = ['Check-Out Failed', res.message || 'Unable to check out. Please try again.'];
     } finally {
-      setIsCheckingOut(false);
-      setAttendanceSubmissionStage('');
+      if (mountedRef.current) {
+        setIsCheckingOut(false);
+        setAttendanceSubmissionStage('');
+      }
+      if (pendingCheckoutModal === 'reason') {
+        await waitForIosModalTransition();
+        if (mountedRef.current) setIsReasonModalVisible(true);
+      } else if (pendingCheckoutAlert) {
+        await waitForIosModalTransition();
+        if (mountedRef.current) Alert.alert(pendingCheckoutAlert[0], pendingCheckoutAlert[1]);
+      }
     }
   }, [
     cancelAttendanceAttempt,
@@ -1625,6 +1692,8 @@ export default function MyAttendanceScreen() {
       loadFaceProfileStatus({ silent: true }).catch(() => undefined);
       timing.mark('success-ui');
       setBiometricPhase(BIOMETRIC_PHASE.SUCCESS);
+      await waitForIosModalTransition();
+      if (!mountedRef.current) return { success: true };
       setBiometricSuccess({
         type: 'registration',
         title: 'Face setup complete',

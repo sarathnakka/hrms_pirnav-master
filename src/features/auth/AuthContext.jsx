@@ -6,12 +6,9 @@ import {
   getSessionExpiryTime,
   getUserSession,
   isSessionExpired,
-  removeLegacyRememberedPassword,
   saveUserSession,
   updateStoredUser,
 } from './authStorage';
-import { ACCOUNT_TYPES, DEFAULT_ACCOUNT_TYPE } from './accountTypes';
-import { isValidStoredSessionIdentity } from './sessionIdentity';
 import { getMyEmployeeDetails } from '../employees/employeeProfileApi';
 import { normalizeEmployeeProfile } from '../employees/employeeProfileMappers';
 import { SHOULD_INITIALIZE_NATIVE_PUSH } from '../notifications/nativePushConfig';
@@ -26,12 +23,8 @@ import {
 
 const AuthContext = createContext(null);
 
-async function unregisterPushDeviceForManualLogout(sessionToken, accountType) {
-  if (
-    !SHOULD_INITIALIZE_NATIVE_PUSH ||
-    !sessionToken ||
-    accountType !== ACCOUNT_TYPES.EMPLOYEE
-  ) {
+async function unregisterPushDeviceForManualLogout(sessionToken) {
+  if (!SHOULD_INITIALIZE_NATIVE_PUSH || !sessionToken) {
     return;
   }
 
@@ -90,7 +83,6 @@ function buildEmployeeIdentity(currentUser = {}, profile = null) {
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [token, setToken] = useState(null);
-  const [accountType, setAccountType] = useState(null);
   const [isInitializing, setIsInitializing] = useState(true);
   const signingOutRef = useRef(false);
   const mountedRef = useRef(true);
@@ -124,7 +116,7 @@ export function AuthProvider({ children }) {
       if (reason === 'manual') {
         try {
           const session = await getUserSession();
-          await unregisterPushDeviceForManualLogout(session.token, session.accountType);
+          await unregisterPushDeviceForManualLogout(session.token);
         } catch {
           // Device cleanup is best-effort and must never prevent local logout.
         }
@@ -135,7 +127,6 @@ export function AuthProvider({ children }) {
       if (mountedRef.current) {
         setToken(null);
         setUser(null);
-        setAccountType(null);
       }
       signingOutRef.current = false;
     }
@@ -151,18 +142,12 @@ export function AuthProvider({ children }) {
   const restoreSession = useCallback(async ({ silentExpired = true } = {}) => {
     setIsInitializing(true);
     try {
-      await removeLegacyRememberedPassword();
       const session = await getUserSession();
-      if (
-        !session.token ||
-        isSessionExpired(session) ||
-        !isValidStoredSessionIdentity(session.accountType, session.user, session.token)
-      ) {
+      if (!session.token || isSessionExpired(session)) {
         await clearUserSession();
         clearSessionTimer();
         setToken(null);
         setUser(null);
-        setAccountType(null);
 
         if (!silentExpired && session.token) {
           Alert.alert(
@@ -175,12 +160,7 @@ export function AuthProvider({ children }) {
 
       setToken(session.token);
       setUser(session.user);
-      setAccountType(session.accountType);
       startSessionTimer(session, getSessionExpiryTime);
-
-      if (session.accountType !== ACCOUNT_TYPES.EMPLOYEE) {
-        return;
-      }
 
       enrichAuthenticatedUser(session.token, session.user)
         .then(async (enrichedUser) => {
@@ -198,25 +178,12 @@ export function AuthProvider({ children }) {
     restoreSession();
   }, [restoreSession]);
 
-  const login = useCallback(async (
-    accessToken,
-    userData = {},
-    nextAccountType = DEFAULT_ACCOUNT_TYPE
-  ) => {
-    if (!isValidStoredSessionIdentity(nextAccountType, userData, accessToken)) {
-      throw new Error('The authenticated identity could not be verified.');
-    }
-
-    const session = await saveUserSession(accessToken, userData, nextAccountType);
+  const login = useCallback(async (accessToken, userData = {}) => {
+    const session = await saveUserSession(accessToken, userData);
     resetSessionExpiryGuard();
     setToken(accessToken);
     setUser(userData);
-    setAccountType(session.accountType);
     startSessionTimer(session, getSessionExpiryTime);
-
-    if (session.accountType !== ACCOUNT_TYPES.EMPLOYEE) {
-      return;
-    }
 
     try {
       const enrichedUser = await enrichAuthenticatedUser(accessToken, userData);
@@ -230,7 +197,7 @@ export function AuthProvider({ children }) {
   }, [enrichAuthenticatedUser]);
 
   const refreshUserIdentity = useCallback(async () => {
-    if (!token || accountType !== ACCOUNT_TYPES.EMPLOYEE) {
+    if (!token) {
       return user;
     }
 
@@ -244,7 +211,7 @@ export function AuthProvider({ children }) {
     } catch {
       return user;
     }
-  }, [accountType, enrichAuthenticatedUser, token, user]);
+  }, [enrichAuthenticatedUser, token, user]);
 
   const logout = useCallback(
     async (options) => {
@@ -287,7 +254,6 @@ export function AuthProvider({ children }) {
     () => ({
       user,
       token,
-      accountType,
       isAuthenticated: Boolean(token),
       isInitializing,
       login,
@@ -296,7 +262,7 @@ export function AuthProvider({ children }) {
       signOut,
       refreshUserIdentity,
     }),
-    [user, token, accountType, isInitializing, login, logout, restoreSession, signOut, refreshUserIdentity]
+    [user, token, isInitializing, login, logout, restoreSession, signOut, refreshUserIdentity]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -17,8 +17,6 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import Svg, { Circle, Defs, LinearGradient as SvgLinearGradient, Rect, Stop } from 'react-native-svg';
 
 import { ROUTES } from '../../app/navigation/routeNames';
-import { useEmployeePermissions } from '../permissions/EmployeePermissionContext';
-import { EMPLOYEE_MODULES } from '../permissions/employeePermissionPolicy';
 import { getMyEmployeeDetails } from '../employees/employeeProfileApi';
 import { normalizeEmployeeProfile } from '../employees/employeeProfileMappers';
 import { useAuth } from '../auth/AuthContext';
@@ -210,7 +208,6 @@ function ProfileSkeleton({ compact }) {
 
 export default function ProfileScreen({ navigation }) {
   const { user, token, logout } = useAuth();
-  const { canView } = useEmployeePermissions();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const compact = width < 360;
@@ -360,14 +357,12 @@ export default function ProfileScreen({ navigation }) {
             )}
 
             <View style={styles.actions}>
-              {canView(EMPLOYEE_MODULES.ADD_EMPLOYEE) ? (
-                <ActionCard
-                  icon="create-outline"
-                  title="Edit Profile Details"
-                  subtitle="Update your personal and professional information"
-                  onPress={() => navigation.navigate(ROUTES.EDIT_EMPLOYEE)}
-                />
-              ) : null}
+              <ActionCard
+                icon="create-outline"
+                title="Edit Profile Details"
+                subtitle="Update your personal and professional information"
+                onPress={() => navigation.navigate(ROUTES.EDIT_EMPLOYEE)}
+              />
               <ActionCard
                 icon="shield-checkmark-outline"
                 title="Privacy Policy"

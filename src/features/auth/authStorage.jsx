@@ -1,15 +1,11 @@
 import * as SecureStore from 'expo-secure-store';
-import { DEFAULT_ACCOUNT_TYPE, normalizeAccountType } from './accountTypes';
-import { resolveStoredAccountType } from './sessionIdentity';
 
 const TOKEN_KEY = 'pirnav_access_token';
 const USER_KEY = 'pirnav_user';
 const LOGIN_TIME_KEY = 'pirnav_login_time';
-const ACCOUNT_TYPE_KEY = 'pirnav_account_type';
 const REMEMBER_ME_KEY = 'pirnav_remember_me';
 const REMEMBERED_EMAIL_KEY = 'pirnav_remembered_email';
 const REMEMBERED_PASSWORD_KEY = 'pirnav_remembered_password';
-const REMEMBERED_ACCOUNT_TYPE_KEY = 'pirnav_remembered_account_type';
 
 export const SESSION_TIMEOUT_MS = 105 * 60 * 1000;
 
@@ -37,15 +33,11 @@ export function isSessionExpired(session, now = Date.now()) {
   return now >= expiryTime;
 }
 
-export async function saveUserSession(token, user = {}, accountType = DEFAULT_ACCOUNT_TYPE) {
+export async function saveUserSession(token, user = {}) {
   const accessToken = normalizeToken(token);
-  const normalizedAccountType = normalizeAccountType(accountType);
 
   if (!accessToken) {
     throw new Error('Cannot save an authenticated session without an access token.');
-  }
-  if (!normalizedAccountType) {
-    throw new Error('Cannot save an authenticated session without a valid account type.');
   }
 
   try {
@@ -53,8 +45,7 @@ export async function saveUserSession(token, user = {}, accountType = DEFAULT_AC
     await SecureStore.setItemAsync(TOKEN_KEY, accessToken);
     await SecureStore.setItemAsync(USER_KEY, JSON.stringify(user || {}));
     await SecureStore.setItemAsync(LOGIN_TIME_KEY, String(loginTime));
-    await SecureStore.setItemAsync(ACCOUNT_TYPE_KEY, normalizedAccountType);
-    return { token: accessToken, user: user || {}, loginTime, accountType: normalizedAccountType };
+    return { token: accessToken, user: user || {}, loginTime };
   } catch {
     throw new Error('Unable to save your secure session. Please try signing in again.');
   }
@@ -74,119 +65,84 @@ export async function getUserSession() {
     const token = normalizeToken(await SecureStore.getItemAsync(TOKEN_KEY));
     const userJson = await SecureStore.getItemAsync(USER_KEY);
     const loginTimeValue = await SecureStore.getItemAsync(LOGIN_TIME_KEY);
-    const storedAccountType = await SecureStore.getItemAsync(ACCOUNT_TYPE_KEY);
     const loginTime = Number(loginTimeValue);
 
     if (!token) {
-      return { token: null, user: null, loginTime: null, accountType: null };
+      return { token: null, user: null, loginTime: null };
     }
 
-    let user = null;
+    let user = {};
     if (userJson) {
       try {
         user = JSON.parse(userJson);
       } catch {
-        user = null;
+        user = {};
       }
-    }
-
-    const accountType = resolveStoredAccountType(storedAccountType, user);
-    if (!accountType) {
-      return { token: null, user: null, loginTime: null, accountType: null };
     }
 
     return {
       token,
       user,
       loginTime: Number.isFinite(loginTime) && loginTime > 0 ? loginTime : null,
-      accountType,
     };
   } catch {
-    return { token: null, user: null, loginTime: null, accountType: null };
+    return { token: null, user: null, loginTime: null };
   }
 }
 
 export async function clearUserSession() {
   try {
-    await Promise.all([
-      SecureStore.deleteItemAsync(TOKEN_KEY),
-      SecureStore.deleteItemAsync(USER_KEY),
-      SecureStore.deleteItemAsync(LOGIN_TIME_KEY),
-      SecureStore.deleteItemAsync(ACCOUNT_TYPE_KEY),
-    ]);
+    await SecureStore.deleteItemAsync(TOKEN_KEY);
+    await SecureStore.deleteItemAsync(USER_KEY);
+    await SecureStore.deleteItemAsync(LOGIN_TIME_KEY);
     return true;
   } catch {
     throw new Error('Unable to clear your secure session. Please try again.');
   }
 }
 
-export async function removeLegacyRememberedPassword() {
-  try {
-    await SecureStore.deleteItemAsync(REMEMBERED_PASSWORD_KEY);
-  } catch {
-    // Legacy credential cleanup is best-effort and must not block authentication.
-  }
-}
-
-export async function saveRememberedCredentials(email, accountTypeHint = null) {
+export async function saveRememberedCredentials(email, password) {
   const normalizedEmail = String(email || '').trim().toLowerCase();
-  const normalizedHint = normalizeAccountType(accountTypeHint);
 
-  if (!normalizedEmail) {
-    throw new Error('Email is required to remember login details.');
+  if (!normalizedEmail || !password) {
+    throw new Error('Email and password are required to remember login details.');
   }
 
-  const writes = [
+  await Promise.all([
     SecureStore.setItemAsync(REMEMBER_ME_KEY, 'true'),
     SecureStore.setItemAsync(REMEMBERED_EMAIL_KEY, normalizedEmail),
-    SecureStore.deleteItemAsync(REMEMBERED_PASSWORD_KEY),
-    normalizedHint
-      ? SecureStore.setItemAsync(REMEMBERED_ACCOUNT_TYPE_KEY, normalizedHint)
-      : SecureStore.deleteItemAsync(REMEMBERED_ACCOUNT_TYPE_KEY),
-  ];
-
-  await Promise.all(writes);
+    SecureStore.setItemAsync(REMEMBERED_PASSWORD_KEY, password),
+  ]);
 }
 
 export async function getRememberedCredentials() {
   try {
-    const [rememberValue, email, storedAccountTypeHint] = await Promise.all([
+    const [rememberValue, email, password] = await Promise.all([
       SecureStore.getItemAsync(REMEMBER_ME_KEY),
       SecureStore.getItemAsync(REMEMBERED_EMAIL_KEY),
-      SecureStore.getItemAsync(REMEMBERED_ACCOUNT_TYPE_KEY),
+      SecureStore.getItemAsync(REMEMBERED_PASSWORD_KEY),
     ]);
 
-    // Remove credentials written by older app versions without blocking login.
-    removeLegacyRememberedPassword();
-
     const enabled = rememberValue === 'true';
-    const accountTypeHint = normalizeAccountType(storedAccountTypeHint);
 
-    if (storedAccountTypeHint && !accountTypeHint) {
-      SecureStore.deleteItemAsync(REMEMBERED_ACCOUNT_TYPE_KEY).catch(() => {});
-    }
-
-    if (!enabled || !email) {
+    if (!enabled || !email || !password) {
       return {
         enabled: false,
         email: '',
         password: '',
-        accountTypeHint: null,
       };
     }
 
     return {
       enabled: true,
       email,
-      password: '',
-      accountTypeHint,
+      password,
     };
   } catch {
     return {
       enabled: false,
       email: '',
       password: '',
-      accountTypeHint: null,
     };
   }
 }
@@ -196,7 +152,6 @@ export async function clearRememberedCredentials() {
     SecureStore.deleteItemAsync(REMEMBER_ME_KEY),
     SecureStore.deleteItemAsync(REMEMBERED_EMAIL_KEY),
     SecureStore.deleteItemAsync(REMEMBERED_PASSWORD_KEY),
-    SecureStore.deleteItemAsync(REMEMBERED_ACCOUNT_TYPE_KEY),
   ]);
 }
 

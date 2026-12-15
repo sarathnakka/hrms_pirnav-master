@@ -85,15 +85,31 @@ export async function registerFace({
     formData.append('BlinkCount', String(Number(blinkCount || 0)));
     appendImage(formData, 'ApprovedImage', selfie, 'face-registration-approved.jpg');
 
+    console.log('[FaceRecognitionApi]', {
+      action: 'register',
+      name: selfie?.name || selfie?.fileName || 'face-registration-approved.jpg',
+      type: selfie?.type || selfie?.mimeType || 'image/jpeg',
+      size: Number(selfie?.size || 0),
+      blinkCount: Number(blinkCount || 0),
+    });
+
     const data = await apiClient.post(FACE_ENDPOINTS.register, formData, {
       token,
       signal: options.signal,
       timeout: 45000,
       onLifecycleEvent: options.onLifecycleEvent,
     });
+    console.log('[FaceRecognitionApi]', { action: 'register-success', message: data?.message || '' });
     return { success: true, data, message: data?.message };
   } catch (error) {
-    return getErrorResult(error, 'Face registration failed. Please try again.');
+    const result = getErrorResult(error, 'Face registration failed. Please try again.');
+    console.log('[FaceRecognitionApi Error]', {
+      action: 'register',
+      status: result.status || null,
+      code: result.code || null,
+      message: result.message,
+    });
+    return result;
   }
 }
 
@@ -111,6 +127,15 @@ export async function verifyFace({
     formData.append('BlinkCount', String(Number(blinkCount || 0)));
     appendImage(formData, 'CapturedImage', selfie, 'face-verification-capture.jpg');
 
+    console.log('[FaceRecognitionApi]', {
+      action: 'verify',
+      attendanceType,
+      name: selfie?.name || selfie?.fileName || 'face-verification-capture.jpg',
+      type: selfie?.type || selfie?.mimeType || 'image/jpeg',
+      size: Number(selfie?.size || 0),
+      blinkCount: Number(blinkCount || 0),
+    });
+
     const data = await apiClient.post(FACE_ENDPOINTS.verify, formData, {
       token,
       signal: options.signal,
@@ -119,6 +144,13 @@ export async function verifyFace({
     });
     const verificationId = data?.verificationId || data?.VerificationId;
     const verified = data?.verified === true || data?.Verified === true;
+    console.log('[FaceRecognitionApi]', {
+      action: 'verify-response',
+      attendanceType,
+      verified,
+      hasVerificationId: Boolean(verificationId),
+      message: data?.message || '',
+    });
     if (!verified || !verificationId) {
       return {
         success: false,
@@ -129,6 +161,14 @@ export async function verifyFace({
     }
     return { success: true, data, verificationId };
   } catch (error) {
-    return getErrorResult(error, 'Face identity verification failed. Please try again.');
+    const result = getErrorResult(error, 'Face identity verification failed. Please try again.');
+    console.log('[FaceRecognitionApi Error]', {
+      action: 'verify',
+      attendanceType,
+      status: result.status || null,
+      code: result.code || null,
+      message: result.message,
+    });
+    return result;
   }
 }

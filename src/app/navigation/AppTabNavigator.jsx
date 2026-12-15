@@ -13,8 +13,6 @@ import ProfileScreen from '../../features/profile/ProfileScreen';
 import MyTicketsScreen from '../../features/tickets/MyTicketsScreen';
 import TeamDetailsScreen from '../../features/teams/TeamDetailsScreen';
 import TeamsScreen from '../../features/teams/TeamsScreen';
-import EmployeePermissionGate from '../../features/permissions/EmployeePermissionGate';
-import { EMPLOYEE_MODULES } from '../../features/permissions/employeePermissionPolicy';
 import AppHeader from '../../shared/components/AppHeader';
 import FloatingTabBar from '../../shared/components/FloatingTabBar';
 import { KeyboardTabBarProvider } from '../../shared/keyboard/KeyboardTabBarGuard';
@@ -23,16 +21,6 @@ import { ROUTES } from './routeNames';
 
 const Tab = createBottomTabNavigator();
 const TeamsStack = createStackNavigator();
-
-function withEmployeePermission(Component, moduleName) {
-  return function ProtectedEmployeeScreen(props) {
-    return (
-      <EmployeePermissionGate moduleName={moduleName}>
-        <Component {...props} />
-      </EmployeePermissionGate>
-    );
-  };
-}
 
 function getTabTitle(routeName) {
   if (routeName === ROUTES.MY_ATTENDANCE) return 'My Attendance';
@@ -70,15 +58,6 @@ function TeamsFlowNavigator() {
   );
 }
 
-const ProtectedAttendanceScreen = withEmployeePermission(MyAttendanceScreen, EMPLOYEE_MODULES.ATTENDANCE);
-const ProtectedLeavesScreen = withEmployeePermission(EmployeeLeavesScreen, EMPLOYEE_MODULES.LEAVES);
-const ProtectedEditEmployeeScreen = withEmployeePermission(EditEmployeeScreen, EMPLOYEE_MODULES.ADD_EMPLOYEE);
-const ProtectedHolidaysScreen = withEmployeePermission(MyHolidaysScreen, EMPLOYEE_MODULES.HOLIDAYS);
-const ProtectedPayslipScreen = withEmployeePermission(PayslipScreen, EMPLOYEE_MODULES.PAYSLIP);
-const ProtectedTicketsScreen = withEmployeePermission(MyTicketsScreen, EMPLOYEE_MODULES.TICKETS);
-const ProtectedNotificationsScreen = withEmployeePermission(NotificationsScreen, EMPLOYEE_MODULES.NOTIFICATIONS);
-const ProtectedTeamsFlow = withEmployeePermission(TeamsFlowNavigator, EMPLOYEE_MODULES.TEAMS);
-
 export default function AppTabNavigator() {
   return (
     <KeyboardTabBarProvider>
@@ -102,7 +81,7 @@ export default function AppTabNavigator() {
         />
         <Tab.Screen
           name={ROUTES.MY_ATTENDANCE}
-          component={ProtectedAttendanceScreen}
+          component={MyAttendanceScreen}
           options={{
             title: 'My Attendance',
             tabBarLabel: 'Attendance',
@@ -111,7 +90,7 @@ export default function AppTabNavigator() {
         />
         <Tab.Screen
           name={ROUTES.EMPLOYEE_LEAVES}
-          component={ProtectedLeavesScreen}
+          component={EmployeeLeavesScreen}
           options={{
             title: 'Employee Leaves',
             tabBarLabel: 'Leaves',
@@ -129,7 +108,7 @@ export default function AppTabNavigator() {
         />
         <Tab.Screen
           name={ROUTES.EDIT_EMPLOYEE}
-          component={ProtectedEditEmployeeScreen}
+          component={EditEmployeeScreen}
           options={{
             title: 'Edit Employee',
             tabBarLabel: 'Edit Employee',
@@ -138,7 +117,7 @@ export default function AppTabNavigator() {
         />
         <Tab.Screen
           name={ROUTES.MY_HOLIDAYS}
-          component={ProtectedHolidaysScreen}
+          component={MyHolidaysScreen}
           options={{
             title: 'My Holidays',
             tabBarLabel: 'My Holidays',
@@ -147,7 +126,7 @@ export default function AppTabNavigator() {
         />
         <Tab.Screen
           name={ROUTES.PAYSLIP}
-          component={ProtectedPayslipScreen}
+          component={PayslipScreen}
           options={{
             title: 'Payslip',
             tabBarLabel: 'Payslip',
@@ -156,7 +135,7 @@ export default function AppTabNavigator() {
         />
         <Tab.Screen
           name={ROUTES.MY_TICKETS}
-          component={ProtectedTicketsScreen}
+          component={MyTicketsScreen}
           options={{
             title: 'My Tickets',
             tabBarLabel: 'My Tickets',
@@ -165,7 +144,7 @@ export default function AppTabNavigator() {
         />
         <Tab.Screen
           name={ROUTES.NOTIFICATIONS}
-          component={ProtectedNotificationsScreen}
+          component={NotificationsScreen}
           options={({ navigation }) => ({
             title: 'Notifications',
             tabBarLabel: 'Notifications',
@@ -182,7 +161,7 @@ export default function AppTabNavigator() {
         />
         <Tab.Screen
           name={ROUTES.TEAMS_FLOW}
-          component={ProtectedTeamsFlow}
+          component={TeamsFlowNavigator}
           options={{
             title: 'Teams',
             tabBarLabel: 'Teams',

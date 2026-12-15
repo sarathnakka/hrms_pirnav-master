@@ -6,27 +6,25 @@ import { DrawerActions } from '@react-navigation/native';
 
 import { colors, fontSizes, fontWeights, sizes, spacing } from '../../theme';
 import { ROUTES } from '../../app/navigation/routeNames';
-import { useEmployeePermissions } from '../../features/permissions/EmployeePermissionContext';
-import { EMPLOYEE_MODULES } from '../../features/permissions/employeePermissionPolicy';
 
 const headerLogo = require('../../../assets/headerlogo.png');
 
 const DRAWER_ITEMS = [
   { label: 'Dashboard', icon: 'grid-outline', tab: ROUTES.DASHBOARD },
-  { label: 'My Holidays', icon: 'calendar-outline', tab: ROUTES.MY_HOLIDAYS, permission: EMPLOYEE_MODULES.HOLIDAYS },
+  { label: 'My Holidays', icon: 'calendar-outline', tab: ROUTES.MY_HOLIDAYS },
   {
     label: 'Employees',
     icon: 'people-outline',
     group: 'employees',
     children: [
-      { label: 'Add Employee Details', icon: 'person-add-outline', tab: ROUTES.EDIT_EMPLOYEE, permission: EMPLOYEE_MODULES.ADD_EMPLOYEE },
+      { label: 'Add Employee Details', icon: 'person-add-outline', tab: ROUTES.EDIT_EMPLOYEE },
     ],
   },
-  { label: 'Payslip', icon: 'receipt-outline', tab: ROUTES.PAYSLIP, permission: EMPLOYEE_MODULES.PAYSLIP },
-  { label: 'My Tickets', icon: 'ticket-outline', tab: ROUTES.MY_TICKETS, permission: EMPLOYEE_MODULES.TICKETS },
-  { label: 'My Attendance', icon: 'time-outline', tab: ROUTES.MY_ATTENDANCE, permission: EMPLOYEE_MODULES.ATTENDANCE },
-  { label: 'Teams', icon: 'people-circle-outline', tab: ROUTES.TEAMS_FLOW, nestedScreen: ROUTES.TEAMS, permission: EMPLOYEE_MODULES.TEAMS },
-  { label: 'Employee Leaves', icon: 'document-text-outline', tab: ROUTES.EMPLOYEE_LEAVES, permission: EMPLOYEE_MODULES.LEAVES },
+  { label: 'Payslip', icon: 'receipt-outline', tab: ROUTES.PAYSLIP },
+  { label: 'My Tickets', icon: 'ticket-outline', tab: ROUTES.MY_TICKETS },
+  { label: 'My Attendance', icon: 'time-outline', tab: ROUTES.MY_ATTENDANCE },
+  { label: 'Teams', icon: 'people-circle-outline', tab: ROUTES.TEAMS_FLOW, nestedScreen: ROUTES.TEAMS },
+  { label: 'Employee Leaves', icon: 'document-text-outline', tab: ROUTES.EMPLOYEE_LEAVES },
 ];
 
 function getActiveRouteName(state) {
@@ -38,7 +36,6 @@ function getActiveRouteName(state) {
 export default function AppDrawerContent(props) {
   const { navigation, state } = props;
   const activeRoute = getActiveRouteName(state);
-  const { canView } = useEmployeePermissions();
   const [expandedGroups, setExpandedGroups] = useState({
     employees: activeRoute === ROUTES.EDIT_EMPLOYEE,
   });
@@ -82,10 +79,8 @@ export default function AppDrawerContent(props) {
         <View style={styles.items}>
           {DRAWER_ITEMS.map((item) => {
             if (item.children) {
-              const visibleChildren = item.children.filter((child) => !child.permission || canView(child.permission));
-              if (!visibleChildren.length) return null;
               const isExpanded = Boolean(expandedGroups[item.group]);
-              const isGroupActive = visibleChildren.some((child) => activeRoute === child.tab);
+              const isGroupActive = item.children.some((child) => activeRoute === child.tab);
 
               return (
                 <View key={item.label}>
@@ -113,7 +108,7 @@ export default function AppDrawerContent(props) {
                     />
                   </TouchableOpacity>
 
-                  {isExpanded && visibleChildren.map((child) => {
+                  {isExpanded && item.children.map((child) => {
                     const isChildActive = activeRoute === child.tab;
 
                     return (
@@ -139,8 +134,6 @@ export default function AppDrawerContent(props) {
                 </View>
               );
             }
-
-            if (item.permission && !canView(item.permission)) return null;
 
             const target = item.tab || item.route;
             const isActive =
