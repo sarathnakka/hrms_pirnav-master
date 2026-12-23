@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -48,6 +49,8 @@ import {
 } from './adminDashboardModel';
 import { useAdminPermissions } from './AdminPermissionContext';
 import { filterSafeAdminModules } from './adminPhase6Policy';
+import { AdminReadOnlyBadge, AdminSearchField } from './AdminUI';
+import { buildAuthorizedModuleSections } from './adminUiModel';
 
 const INITIAL_DATA = Object.freeze({
   overview: null,
@@ -199,12 +202,16 @@ function ModuleRow({ module, onPress }) {
       onPress={onPress}
       accessible
       accessibilityRole={onPress ? 'button' : undefined}
-      accessibilityLabel={onPress ? `Open ${module.moduleName}` : `${module.moduleName}. Coming later.`}
+      accessibilityLabel={onPress ? `Open ${module.label}` : `${module.label}. Coming later.`}
     >
       <View style={styles.moduleIcon}>
-        <Ionicons name="apps-outline" size={19} color={colors.primary} />
+        <Ionicons name={module.icon} size={19} color={colors.primary} />
       </View>
-      <Text style={styles.moduleName} numberOfLines={2}>{module.moduleName}</Text>
+      <View style={styles.moduleCopy}>
+        <Text style={styles.moduleName} numberOfLines={1}>{module.label}</Text>
+        <Text style={styles.moduleSubtitle} numberOfLines={1}>{module.subtitle}</Text>
+      </View>
+      {onPress && module.readOnly ? <AdminReadOnlyBadge /> : null}
       {onPress ? (
         <Ionicons name="chevron-forward" size={20} color={colors.primary} />
       ) : (
@@ -245,6 +252,8 @@ export default function AdminDashboardScreen({ navigation }) {
     refreshPermissions,
   } = useAdminPermissions();
   const [state, setState] = useState(createInitialState);
+  const [moduleQuery, setModuleQuery] = useState('');
+  const [expandedGroups, setExpandedGroups] = useState(() => new Set(['people']));
   const mountedRef = useRef(true);
   const controllerRef = useRef(null);
   const inFlightRef = useRef(null);
@@ -257,6 +266,10 @@ export default function AdminDashboardScreen({ navigation }) {
   const safeViewableModules = useMemo(
     () => filterSafeAdminModules(viewableModules),
     [viewableModules]
+  );
+  const moduleSections = useMemo(
+    () => buildAuthorizedModuleSections(safeViewableModules, moduleQuery),
+    [moduleQuery, safeViewableModules]
   );
   const sessionKey = useMemo(
     () => createAdminDashboardSessionKey(accountType, token, user),
@@ -390,6 +403,22 @@ export default function AdminDashboardScreen({ navigation }) {
     await logout();
   }, [logout]);
 
+  const confirmLogout = useCallback(() => {
+    Alert.alert('Sign out?', 'You will need to sign in again to access Admin tools.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Sign out', style: 'destructive', onPress: handleLogout },
+    ]);
+  }, [handleLogout]);
+
+  const toggleModuleGroup = useCallback((groupKey) => {
+    setExpandedGroups((current) => {
+      const next = new Set(current);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
+      return next;
+    });
+  }, []);
+
   const overview = state.data.overview;
   const attendance = state.data.attendance;
   const birthdays = state.data.birthdays;
@@ -443,7 +472,7 @@ export default function AdminDashboardScreen({ navigation }) {
           </View>
           <TouchableOpacity
             style={styles.logoutIcon}
-            onPress={handleLogout}
+            onPress={confirmLogout}
             accessibilityRole="button"
             accessibilityLabel="Sign out"
           >
@@ -625,8 +654,8 @@ export default function AdminDashboardScreen({ navigation }) {
 
         <View style={styles.sectionCard}>
           <SectionHeader
-            title="Available modules"
-            subtitle="Access granted by Admin permissions"
+            title="Admin tools"
+            subtitle="Search or browse your authorized modules"
             icon="grid"
           />
           {permissionsLoading ? (
@@ -644,16 +673,48 @@ export default function AdminDashboardScreen({ navigation }) {
               onAction={refreshPermissions}
             />
           ) : safeViewableModules.length ? (
-            <View style={styles.moduleList}>
-              {safeViewableModules.map((module) => (
-                <ModuleRow
-                  key={module.moduleId || module.moduleName}
-                  module={module}
-                  onPress={IMPLEMENTED_ADMIN_MODULE_ROUTES[module.moduleName]
-                    ? () => navigation.navigate(IMPLEMENTED_ADMIN_MODULE_ROUTES[module.moduleName])
-                    : undefined}
-                />
-              ))}
+            <View style={styles.moduleHub}>
+              <AdminSearchField
+                value={moduleQuery}
+                onChangeText={setModuleQuery}
+                placeholder="Search authorized modules"
+              />
+              {moduleSections.length ? moduleSections.map((section) => {
+                const expanded = Boolean(moduleQuery.trim()) || expandedGroups.has(section.key);
+                return (
+                  <View key={section.key} style={styles.moduleGroup}>
+                    <TouchableOpacity
+                      style={styles.moduleGroupHeader}
+                      onPress={() => toggleModuleGroup(section.key)}
+                      accessibilityRole="button"
+                      accessibilityState={{ expanded }}
+                      accessibilityLabel={`${section.label}, ${section.data.length} modules`}
+                    >
+                      <View style={styles.moduleGroupIcon}>
+                        <Ionicons name={section.icon} size={18} color={colors.primary} />
+                      </View>
+                      <Text style={styles.moduleGroupTitle}>{section.label}</Text>
+                      <Text style={styles.moduleCount}>{section.data.length}</Text>
+                      <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} size={18} color={colors.textMuted} />
+                    </TouchableOpacity>
+                    {expanded ? (
+                      <View style={styles.moduleList}>
+                        {section.data.map((module) => (
+                          <ModuleRow
+                            key={module.moduleId || module.moduleName}
+                            module={module}
+                            onPress={IMPLEMENTED_ADMIN_MODULE_ROUTES[module.moduleName]
+                              ? () => navigation.navigate(IMPLEMENTED_ADMIN_MODULE_ROUTES[module.moduleName])
+                              : undefined}
+                          />
+                        ))}
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              }) : (
+                <Text style={styles.emptyInline}>No authorized modules match your search.</Text>
+              )}
             </View>
           ) : (
             <SectionMessage
@@ -722,10 +783,18 @@ const styles = StyleSheet.create({
   activityTime: { marginTop: spacing.xs, color: colors.textMuted, fontSize: fontSizes.sm },
   inlineLoading: { minHeight: 80, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.lg },
   inlineLoadingText: { color: colors.textSecondary, fontSize: fontSizes.base },
-  moduleList: { gap: spacing.md },
-  moduleRow: { minHeight: 58, flexDirection: 'row', alignItems: 'center', padding: spacing.lg, borderRadius: radii.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.mutedBackground },
+  moduleHub: { gap: spacing.md },
+  moduleGroup: { borderRadius: radii.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, overflow: 'hidden' },
+  moduleGroupHeader: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, backgroundColor: colors.primaryTintSoft },
+  moduleGroupIcon: { width: 32, height: 32, borderRadius: radii.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primaryTint },
+  moduleGroupTitle: { flex: 1, minWidth: 0, color: colors.textPrimary, fontSize: fontSizes.body, fontWeight: fontWeights.extraBold },
+  moduleCount: { minWidth: 24, color: colors.primary, fontSize: fontSizes.sm, fontWeight: fontWeights.extraBold, textAlign: 'center' },
+  moduleList: { gap: spacing.sm, padding: spacing.sm },
+  moduleRow: { minHeight: 58, flexDirection: 'row', alignItems: 'center', padding: spacing.md, borderRadius: radii.md, borderWidth: 1, borderColor: colors.borderSoft, backgroundColor: colors.mutedBackground },
   moduleIcon: { width: 36, height: 36, borderRadius: radii.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primaryTint },
-  moduleName: { flex: 1, minWidth: 0, marginHorizontal: spacing.lg, color: colors.textPrimary, fontSize: fontSizes.body, fontWeight: fontWeights.bold },
+  moduleCopy: { flex: 1, minWidth: 0, marginHorizontal: spacing.md },
+  moduleName: { color: colors.textPrimary, fontSize: fontSizes.body, fontWeight: fontWeights.bold },
+  moduleSubtitle: { marginTop: spacing.xs, color: colors.textSecondary, fontSize: fontSizes.sm },
   comingSoonBadge: { paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radii.pill, backgroundColor: colors.primaryTintSoft },
   comingSoonText: { color: colors.primary, fontSize: fontSizes.xs, fontWeight: fontWeights.extraBold },
   skeletonHero: { height: 72, borderRadius: radii.md, backgroundColor: colors.dashboard.skeleton },

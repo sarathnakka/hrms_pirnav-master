@@ -51,8 +51,8 @@ test('all unsafe Phase 6 launchers are removed from permission results', () => {
 test('Admin dashboard applies the Phase 6 fail-closed filter', () => {
   const source = fs.readFileSync(adminFile('AdminDashboardScreen.jsx'), 'utf8');
   assert.match(source, /filterSafeAdminModules\(viewableModules\)/);
-  assert.match(source, /safeViewableModules\.map/);
-  assert.doesNotMatch(source, /viewableModules\.map/);
+  assert.match(source, /buildAuthorizedModuleSections\(safeViewableModules, moduleQuery\)/);
+  assert.doesNotMatch(source, /buildAuthorizedModuleSections\(viewableModules/);
 });
 
 test('Phase 6A Performance routes and confidential data clients remain absent', () => {

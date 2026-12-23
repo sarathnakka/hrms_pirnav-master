@@ -9,6 +9,7 @@ import { useAuth } from '../auth/AuthContext';
 import { getAdminEmployeeDetails, getAdminEmployees } from './adminEmployeesApi';
 import { ADMIN_EMPLOYEES_MODULE, filterAdminEmployees, normalizeAdminEmployeeDetails, normalizeAdminEmployeesResponse, paginateAdminCollection } from './adminEmployeesModel';
 import { AdminBadge, AdminHeader, AdminMessage, AdminModuleGuard, adminPhase3Styles as shared, displayValue, getStatusTone } from './AdminPhase3Components';
+import { AdminFilterChips, AdminPagination, AdminSearchField } from './AdminUI';
 
 export function AdminEmployeesScreen({ navigation }) {
   const { token, user } = useAuth();
@@ -59,14 +60,8 @@ export function AdminEmployeesScreen({ navigation }) {
           refreshControl={<RefreshControl refreshing={state.refreshing} onRefresh={() => load(true)} colors={[colors.primary]} />}
           ListHeaderComponent={(
             <View style={styles.filters}>
-              <TextInput style={shared.input} value={filters.search} onChangeText={(search) => setFilters((current) => ({ ...current, search }))} placeholder="Search name, ID or email" placeholderTextColor={colors.textMuted} />
-              <View style={shared.filterRow}>
-                {['All', 'Active', 'Inactive'].map((status) => (
-                  <TouchableOpacity key={status} style={[shared.filterButton, filters.status === status && shared.filterButtonActive]} onPress={() => setFilters((current) => ({ ...current, status }))}>
-                    <Text style={[shared.filterText, filters.status === status && shared.filterTextActive]}>{status}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
+              <AdminSearchField value={filters.search} onChangeText={(search) => setFilters((current) => ({ ...current, search }))} placeholder="Search name, ID or email" />
+              <AdminFilterChips options={['All', 'Active', 'Inactive']} value={filters.status} onChange={(status) => setFilters((current) => ({ ...current, status }))} accessibilityLabel="Employee status" />
               <TextInput style={shared.input} value={filters.department} onChangeText={(department) => setFilters((current) => ({ ...current, department }))} placeholder="Filter by exact department" placeholderTextColor={colors.textMuted} />
               <TextInput style={shared.input} value={filters.role} onChangeText={(role) => setFilters((current) => ({ ...current, role }))} placeholder="Filter by exact role" placeholderTextColor={colors.textMuted} />
             </View>
@@ -85,13 +80,7 @@ export function AdminEmployeesScreen({ navigation }) {
             </TouchableOpacity>
           )}
           ListEmptyComponent={state.loading ? <AdminMessage loading title="Loading employees..." /> : <AdminMessage icon={state.error ? 'alert-circle-outline' : 'people-outline'} title={state.error ? 'Unable to load employees' : 'No employees found'} message={state.error || 'No employees match the current filters.'} onRetry={state.error ? load : undefined} />}
-          ListFooterComponent={filtered.length ? (
-            <View style={shared.pagination}>
-              <TouchableOpacity disabled={paged.currentPage === 1} style={[shared.filterButton, paged.currentPage === 1 && shared.actionDisabled]} onPress={() => setPage((value) => value - 1)}><Text style={shared.filterText}>Previous</Text></TouchableOpacity>
-              <Text style={shared.pageText}>{paged.currentPage} / {paged.totalPages} · {paged.total}</Text>
-              <TouchableOpacity disabled={paged.currentPage === paged.totalPages} style={[shared.filterButton, paged.currentPage === paged.totalPages && shared.actionDisabled]} onPress={() => setPage((value) => value + 1)}><Text style={shared.filterText}>Next</Text></TouchableOpacity>
-            </View>
-          ) : null}
+          ListFooterComponent={filtered.length ? <AdminPagination page={paged.currentPage} totalPages={paged.totalPages} onChange={setPage} /> : null}
         />
       </SafeAreaView>
     </AdminModuleGuard>
@@ -130,7 +119,7 @@ export function AdminEmployeeDetailsScreen({ navigation, route }) {
     <AdminModuleGuard moduleName={ADMIN_EMPLOYEES_MODULE}>
       <SafeAreaView style={shared.safeArea} edges={['top', 'bottom']}>
         <AdminHeader navigation={navigation} title="Employee details" subtitle={employeeId || 'Employee'} />
-        <FlatList data={fields} keyExtractor={([label]) => label} contentContainerStyle={shared.content} ListHeaderComponent={details ? <View style={shared.card}><Text style={shared.sectionTitle}>{details.fullName}</Text><AdminBadge label={details.status} tone={getStatusTone(details.status)} /></View> : null} renderItem={({ item: [label, value] }) => <View style={shared.card}><Text style={shared.label}>{label}</Text><Text style={shared.value}>{displayValue(value)}</Text></View>} ListEmptyComponent={state.loading ? <AdminMessage loading title="Loading employee..." /> : <AdminMessage icon="alert-circle-outline" title="Employee unavailable" message={state.error} onRetry={load} />} />
+        <FlatList data={fields} keyExtractor={([label]) => label} contentContainerStyle={shared.content} ListHeaderComponent={details ? <View style={styles.profileSummary}><View style={styles.profileAvatar}><Text style={styles.profileAvatarText}>{details.fullName.charAt(0).toUpperCase()}</Text></View><View style={styles.employeeCopy}><Text style={shared.sectionTitle} numberOfLines={2}>{details.fullName}</Text><Text style={shared.cardMeta}>{details.employeeId}</Text></View><AdminBadge label={details.status} tone={getStatusTone(details.status)} /></View> : null} renderItem={({ item: [label, value] }) => <View style={styles.detailRow}><Text style={shared.label}>{label}</Text><Text style={styles.detailValue}>{displayValue(value)}</Text></View>} ListEmptyComponent={state.loading ? <AdminMessage loading title="Loading employee..." /> : <AdminMessage icon="alert-circle-outline" title="Employee unavailable" message={state.error} onRetry={load} />} />
       </SafeAreaView>
     </AdminModuleGuard>
   );
@@ -141,4 +130,9 @@ const styles = StyleSheet.create({
   avatar: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill, backgroundColor: colors.primaryTint },
   avatarText: { color: colors.primary, fontWeight: '800' },
   employeeCopy: { flex: 1, minWidth: 0 },
+  profileSummary: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.xl, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
+  profileAvatar: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill, backgroundColor: colors.primaryTint },
+  profileAvatarText: { color: colors.primary, fontSize: 18, fontWeight: '800' },
+  detailRow: { paddingHorizontal: spacing.xl, paddingVertical: spacing.lg, borderRadius: 8, borderWidth: 1, borderColor: colors.borderSoft, backgroundColor: colors.surface },
+  detailValue: { marginTop: spacing.xs, color: colors.textPrimary, fontSize: 13, lineHeight: 19 },
 });

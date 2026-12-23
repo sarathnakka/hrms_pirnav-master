@@ -3,7 +3,9 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -53,6 +55,12 @@ import {
   validateRoleName,
 } from './adminRoleModel';
 import { useAdminPermissions } from './AdminPermissionContext';
+import {
+  AdminPagination,
+  AdminScreenHeader,
+  AdminSearchField,
+  AdminStatePanel,
+} from './AdminUI';
 
 const PAGE_SIZE = 10;
 
@@ -64,43 +72,11 @@ function errorMessage(error, fallback) {
 }
 
 function ScreenHeader({ title, subtitle, navigation }) {
-  return (
-    <View style={styles.header}>
-      <TouchableOpacity
-        style={styles.iconButton}
-        onPress={() => navigation.goBack()}
-        accessibilityRole="button"
-        accessibilityLabel="Go back"
-      >
-        <Ionicons name="arrow-back" size={21} color={colors.textPrimary} />
-      </TouchableOpacity>
-      <View style={styles.headerCopy}>
-        <Text style={styles.headerTitle} numberOfLines={1}>{title}</Text>
-        {subtitle ? <Text style={styles.headerSubtitle} numberOfLines={2}>{subtitle}</Text> : null}
-      </View>
-    </View>
-  );
+  return <AdminScreenHeader title={title} subtitle={subtitle} navigation={navigation} />;
 }
 
 function StatusPanel({ icon, title, message, actionLabel, onAction, tone = 'neutral' }) {
-  const isError = tone === 'error';
-  return (
-    <View style={[styles.statusPanel, isError && styles.statusPanelError]}>
-      <Ionicons
-        name={icon}
-        size={27}
-        color={isError ? colors.error : colors.primary}
-      />
-      <Text style={styles.statusTitle}>{title}</Text>
-      <Text style={styles.statusMessage}>{message}</Text>
-      {actionLabel && onAction ? (
-        <TouchableOpacity style={styles.secondaryButton} onPress={onAction}>
-          <Ionicons name="refresh" size={16} color={colors.primary} />
-          <Text style={styles.secondaryButtonText}>{actionLabel}</Text>
-        </TouchableOpacity>
-      ) : null}
-    </View>
-  );
+  return <AdminStatePanel icon={icon} title={title} message={message} actionLabel={actionLabel} onAction={onAction} tone={tone} />;
 }
 
 function PermissionDenied({ navigation, loading, error, retry }) {
@@ -126,51 +102,11 @@ function PermissionDenied({ navigation, loading, error, retry }) {
 }
 
 function SearchField({ value, onChangeText, placeholder }) {
-  return (
-    <View style={styles.searchField}>
-      <Ionicons name="search" size={18} color={colors.textSecondary} />
-      <TextInput
-        style={styles.searchInput}
-        value={value}
-        onChangeText={onChangeText}
-        placeholder={placeholder}
-        placeholderTextColor={colors.placeholder}
-        autoCapitalize="none"
-        autoCorrect={false}
-        returnKeyType="search"
-      />
-      {value ? (
-        <TouchableOpacity onPress={() => onChangeText('')} accessibilityLabel="Clear search">
-          <Ionicons name="close-circle" size={19} color={colors.textMuted} />
-        </TouchableOpacity>
-      ) : null}
-    </View>
-  );
+  return <AdminSearchField value={value} onChangeText={onChangeText} placeholder={placeholder} />;
 }
 
 function Pagination({ page, totalPages, onChange }) {
-  if (totalPages <= 1) return null;
-  return (
-    <View style={styles.pagination}>
-      <TouchableOpacity
-        style={[styles.pageButton, page === 1 && styles.disabledButton]}
-        disabled={page === 1}
-        onPress={() => onChange(page - 1)}
-        accessibilityLabel="Previous page"
-      >
-        <Ionicons name="chevron-back" size={18} color={page === 1 ? colors.disabled : colors.primary} />
-      </TouchableOpacity>
-      <Text style={styles.pageText}>Page {page} of {totalPages}</Text>
-      <TouchableOpacity
-        style={[styles.pageButton, page === totalPages && styles.disabledButton]}
-        disabled={page === totalPages}
-        onPress={() => onChange(page + 1)}
-        accessibilityLabel="Next page"
-      >
-        <Ionicons name="chevron-forward" size={18} color={page === totalPages ? colors.disabled : colors.primary} />
-      </TouchableOpacity>
-    </View>
-  );
+  return <AdminPagination page={page} totalPages={totalPages} onChange={onChange} />;
 }
 
 function CreateRoleModal({ visible, saving, onClose, onSubmit }) {
@@ -212,7 +148,7 @@ function CreateRoleModal({ visible, saving, onClose, onSubmit }) {
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={close}>
       <View style={styles.modalOverlay}>
-        <View style={styles.modalCard}>
+        <KeyboardAvoidingView style={styles.modalCard} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
           <View style={styles.modalHeader}>
             <View style={styles.modalTitleRow}>
               <View style={styles.modalIcon}>
@@ -248,6 +184,8 @@ function CreateRoleModal({ visible, saving, onClose, onSubmit }) {
             <Switch
               value={isActive}
               onValueChange={setIsActive}
+              accessibilityLabel="Active role"
+              accessibilityState={{ checked: isActive }}
               trackColor={{ false: colors.disabled, true: colors.primaryLight }}
               thumbColor={isActive ? colors.primary : colors.surface}
             />
@@ -265,7 +203,7 @@ function CreateRoleModal({ visible, saving, onClose, onSubmit }) {
               {saving ? <ActivityIndicator color={colors.white} /> : <Text style={styles.primaryButtonText}>Create role</Text>}
             </TouchableOpacity>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </View>
     </Modal>
   );
@@ -477,6 +415,7 @@ export function AdminRolesScreen({ navigation, route }) {
 }
 
 function PermissionRows({ permissions, adminModules, editable, roleLimit, onChange }) {
+  const [expandedGroups, setExpandedGroups] = useState(() => new Set());
   const adminById = useMemo(
     () => new Map(normalizeAdminCeiling(adminModules).map((item) => [item.moduleId, item])),
     [adminModules]
@@ -487,10 +426,40 @@ function PermissionRows({ permissions, adminModules, editable, roleLimit, onChan
   );
   const groups = useMemo(() => groupPermissionRows(permissions), [permissions]);
 
-  return groups.map((group) => (
+  useEffect(() => {
+    setExpandedGroups((current) => {
+      if (current.size || !groups.length) return current;
+      return new Set([groups[0].label]);
+    });
+  }, [groups]);
+
+  const toggleGroup = (label) => {
+    setExpandedGroups((current) => {
+      const next = new Set(current);
+      if (next.has(label)) next.delete(label);
+      else next.add(label);
+      return next;
+    });
+  };
+
+  return groups.map((group) => {
+    const expanded = expandedGroups.has(group.label);
+    return (
     <View key={group.label} style={styles.permissionGroup}>
-      <Text style={styles.permissionGroupTitle}>{group.label}</Text>
-      {group.items.map((permission) => {
+      <TouchableOpacity
+        style={styles.permissionGroupHeader}
+        onPress={() => toggleGroup(group.label)}
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+      >
+        <View style={styles.permissionGroupIcon}>
+          <Ionicons name="layers-outline" size={18} color={colors.primary} />
+        </View>
+        <Text style={styles.permissionGroupTitle}>{group.label}</Text>
+        <Text style={styles.permissionGroupCount}>{group.items.length}</Text>
+        <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} size={18} color={colors.textMuted} />
+      </TouchableOpacity>
+      {expanded ? group.items.map((permission) => {
         const moduleId = String(permission.moduleId);
         const admin = adminById.get(moduleId);
         const role = roleById.get(moduleId);
@@ -523,6 +492,8 @@ function PermissionRows({ permissions, adminModules, editable, roleLimit, onChan
                     value={permission[key] === true}
                     disabled={!enabled}
                     onValueChange={(value) => onChange(moduleId, key, value)}
+                    accessibilityLabel={`${permission.moduleName}: ${label}`}
+                    accessibilityState={{ disabled: !enabled, checked: permission[key] === true }}
                     trackColor={{ false: colors.disabled, true: colors.primaryLight }}
                     thumbColor={permission[key] ? colors.primary : colors.surface}
                   />
@@ -531,9 +502,10 @@ function PermissionRows({ permissions, adminModules, editable, roleLimit, onChan
             })}
           </View>
         );
-      })}
+      }) : null}
     </View>
-  ));
+  );
+  });
 }
 
 function useUnsavedGuard(navigation, dirty) {
@@ -652,6 +624,7 @@ export function AdminRolePermissionsScreen({ navigation, route }) {
       </ScrollView>
       {editable && !loading && !error && permissions.length ? (
         <View style={styles.saveBar}>
+          {dirty ? <Text style={styles.unsavedText}>Unsaved changes</Text> : null}
           <TouchableOpacity
             style={[styles.cancelButton, (!dirty || saving) && styles.disabledButton]}
             disabled={!dirty || saving}
@@ -910,6 +883,7 @@ export function AdminEmployeePermissionsScreen({ navigation, route }) {
       </ScrollView>
       {editable && !loading && !error && effective.length ? (
         <View style={styles.saveBar}>
+          {dirty ? <Text style={styles.unsavedText}>Unsaved changes</Text> : null}
           <TouchableOpacity
             style={[styles.cancelButton, (!dirty || saving) && styles.disabledButton]}
             disabled={!dirty || saving}
@@ -989,8 +963,11 @@ const styles = StyleSheet.create({
   primaryButton: { minHeight: sizes.buttonHeightSmall, minWidth: 140, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xl, borderRadius: radii.md, backgroundColor: colors.primary },
   primaryButtonText: { color: colors.white, fontSize: fontSizes.body, fontWeight: fontWeights.bold },
   editorContent: { padding: spacing.screen, paddingBottom: spacing.xxxl * 5, gap: spacing.lg },
-  permissionGroup: { gap: spacing.lg },
-  permissionGroupTitle: { marginTop: spacing.md, color: colors.textPrimary, fontSize: fontSizes.headerTitle, fontWeight: fontWeights.bold },
+  permissionGroup: { gap: spacing.md, borderRadius: radii.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, overflow: 'hidden' },
+  permissionGroupHeader: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, backgroundColor: colors.primaryTintSoft },
+  permissionGroupIcon: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill, backgroundColor: colors.primaryTint },
+  permissionGroupTitle: { flex: 1, minWidth: 0, color: colors.textPrimary, fontSize: fontSizes.body, fontWeight: fontWeights.extraBold },
+  permissionGroupCount: { color: colors.primary, fontSize: fontSizes.sm, fontWeight: fontWeights.extraBold },
   permissionCard: { borderRadius: radii.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, overflow: 'hidden', ...shadows.subtle },
   permissionHeading: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: spacing.lg, paddingHorizontal: spacing.xxl, paddingVertical: spacing.lg, borderBottomWidth: 1, borderBottomColor: colors.borderSoft, backgroundColor: colors.primaryTintSoft },
   permissionName: { flex: 1, minWidth: 0, color: colors.textPrimary, fontSize: fontSizes.body, fontWeight: fontWeights.bold },
@@ -1002,7 +979,8 @@ const styles = StyleSheet.create({
   mutedText: { color: colors.textMuted },
   permissionSource: { marginTop: spacing.xs, color: colors.success, fontSize: fontSizes.xs },
   permissionRestriction: { marginTop: spacing.xs, color: colors.warning, fontSize: fontSizes.xs },
-  saveBar: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.md, padding: spacing.screen, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.surface },
+  saveBar: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: spacing.md, padding: spacing.screen, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.surface },
+  unsavedText: { width: '100%', color: colors.warning, fontSize: fontSizes.sm, fontWeight: fontWeights.extraBold },
   employeeCard: { minHeight: 76, flexDirection: 'row', alignItems: 'center', gap: spacing.lg, padding: spacing.xl, borderRadius: radii.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, ...shadows.subtle },
   employeeAvatar: { width: 44, height: 44, borderRadius: radii.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primaryTint },
   employeeAvatarText: { color: colors.primary, fontSize: fontSizes.base, fontWeight: fontWeights.extraBold },

@@ -95,7 +95,8 @@ test('Phase 4 is read-only because unsafe mutations are omitted', () => {
   const apiSource = fs.readFileSync(adminFile('adminPhase4Api.js'), 'utf8');
   const screenSource = fs.readFileSync(adminFile('AdminCatalogScreen.jsx'), 'utf8');
   assert.doesNotMatch(apiSource, /apiClient\.(post|put|delete)/);
-  assert.match(screenSource, /Read-only: backend permission and tenant enforcement/);
+  assert.match(screenSource, /AdminReadOnlyBadge/);
+  assert.doesNotMatch(screenSource, /on(Create|Edit|Delete|Save)|createItem|editItem|deleteItem|saveItem/);
 });
 
 test('dashboard exposes only exact implemented Phase 4 canonical launchers', () => {

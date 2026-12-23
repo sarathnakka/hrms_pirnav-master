@@ -61,7 +61,7 @@ test('Admin payslip remains separate from Employee My Payslip and only previews 
 test('unsupported payroll salary and generation mutations remain unavailable', () => {
   const combined = fs.readFileSync(adminFile('AdminPayrollScreen.jsx'), 'utf8') + fs.readFileSync(adminFile('adminPhase5Api.js'), 'utf8');
   assert.doesNotMatch(combined, /manual-payslip|EmployeeSalaryStructure|generate-all|send-all-emails|apiClient\.delete/);
-  assert.match(combined, /Read-only/);
+  assert.match(combined, /AdminReadOnlyBadge/);
 });
 
 test('Face Identity permissions 81 through 85 remain independent canonical names', () => {
@@ -75,7 +75,7 @@ test('Face Identity permissions 81 through 85 remain independent canonical names
 test('Face Identity mobile surface is read-only and never requests image, history, location, or attendance', () => {
   const source = fs.readFileSync(adminFile('AdminFaceIdentityScreen.jsx'), 'utf8') + fs.readFileSync(adminFile('adminPhase5Api.js'), 'utf8');
   assert.doesNotMatch(source, /\/image|\/history|\/register|re-register|AttendanceSelfieCamera|getCurrentLocation|Attendance\/check/i);
-  assert.match(source, /granular backend permission enforcement is incomplete/);
+  assert.match(source, /AdminReadOnlyBadge/);
 });
 
 test('Face Identity and Audit Logs use server paging and reject stale list and detail responses', () => {

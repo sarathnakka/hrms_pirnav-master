@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, Modal, RefreshControl, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { FlatList, RefreshControl, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { colors, spacing } from '../../theme';
@@ -7,6 +7,7 @@ import { useAuth } from '../auth/AuthContext';
 import { getAdminAttendance } from './adminAttendanceApi';
 import { ADMIN_ATTENDANCE_MODULE, ATTENDANCE_PAGE_SIZE, getLocalDateInput, normalizeAdminAttendanceResponse, summarizeAttendance } from './adminAttendanceModel';
 import { AdminBadge, AdminHeader, AdminMessage, AdminModuleGuard, adminPhase3Styles as shared, displayValue, getStatusTone } from './AdminPhase3Components';
+import { AdminDetailSheet, AdminFilterChips, AdminPagination, AdminSearchField } from './AdminUI';
 
 export default function AdminAttendanceScreen({ navigation }) {
   const { token, user } = useAuth();
@@ -62,8 +63,8 @@ export default function AdminAttendanceScreen({ navigation }) {
                 <TextInput style={[shared.input, styles.dateInput]} value={date} onChangeText={setDate} placeholder="YYYY-MM-DD" placeholderTextColor={colors.textMuted} />
                 <TouchableOpacity style={shared.filterButton} onPress={() => setDate(getLocalDateInput())}><Text style={shared.filterText}>Today</Text></TouchableOpacity>
               </View>
-              <TextInput style={shared.input} value={search} onChangeText={setSearch} placeholder="Search employee" placeholderTextColor={colors.textMuted} />
-              <View style={shared.filterRow}>{['All', 'Present', 'Absent', 'Late', 'On Leave'].map((item) => <TouchableOpacity key={item} style={[shared.filterButton, status === item && shared.filterButtonActive]} onPress={() => setStatus(item)}><Text style={[shared.filterText, status === item && shared.filterTextActive]}>{item}</Text></TouchableOpacity>)}</View>
+              <AdminSearchField value={search} onChangeText={setSearch} placeholder="Search employee" />
+              <AdminFilterChips options={['All', 'Present', 'Absent', 'Late', 'On Leave']} value={status} onChange={setStatus} accessibilityLabel="Attendance status" />
               <View style={styles.summary}>{Object.entries(summary).map(([label, value]) => <View key={label} style={styles.metric}><Text style={styles.metricValue}>{value}</Text><Text style={styles.metricLabel}>{label === 'onLeave' ? 'On leave' : label}</Text></View>)}</View>
             </View>
           )}
@@ -76,11 +77,11 @@ export default function AdminAttendanceScreen({ navigation }) {
             </TouchableOpacity>
           )}
           ListEmptyComponent={state.loading ? <AdminMessage loading title="Loading attendance..." /> : <AdminMessage icon={state.error ? 'alert-circle-outline' : 'calendar-outline'} title={state.error ? 'Unable to load attendance' : 'No attendance records'} message={state.error || 'No records match the selected date and filters.'} onRetry={state.error ? load : undefined} />}
-          ListFooterComponent={state.records.length ? <View style={shared.pagination}><TouchableOpacity disabled={page === 1} style={[shared.filterButton, page === 1 && shared.actionDisabled]} onPress={() => setPage((value) => value - 1)}><Text style={shared.filterText}>Previous</Text></TouchableOpacity><Text style={shared.pageText}>{page} / {totalPages}</Text><TouchableOpacity disabled={page === totalPages} style={[shared.filterButton, page === totalPages && shared.actionDisabled]} onPress={() => setPage((value) => value + 1)}><Text style={shared.filterText}>Next</Text></TouchableOpacity></View> : null}
+          ListFooterComponent={state.records.length ? <AdminPagination page={page} totalPages={totalPages} onChange={setPage} /> : null}
         />
-        <Modal visible={Boolean(selected)} transparent animationType="fade" onRequestClose={() => setSelected(null)}>
-          <View style={styles.modalBackdrop}><View style={styles.modalCard}><Text style={shared.sectionTitle}>Attendance details</Text>{selected ? [['Employee', selected.employeeName], ['Employee ID', selected.employeeId], ['Status', selected.status], ['Check in', selected.checkIn], ['Check out', selected.checkOut], ['Working duration', selected.workingDuration], ['Check-in location', selected.checkInAddress], ['Check-out location', selected.checkOutAddress]].map(([label, value]) => <View key={label} style={styles.detail}><Text style={shared.label}>{label}</Text><Text style={shared.value}>{displayValue(value)}</Text></View>) : null}<TouchableOpacity style={shared.action} onPress={() => setSelected(null)}><Text style={shared.actionText}>Close</Text></TouchableOpacity></View></View>
-        </Modal>
+        <AdminDetailSheet visible={Boolean(selected)} title="Attendance details" subtitle={selected?.employeeName} onClose={() => setSelected(null)}>
+          {selected ? [['Employee ID', selected.employeeId], ['Status', selected.status], ['Check in', selected.checkIn], ['Check out', selected.checkOut], ['Working duration', selected.workingDuration], ['Check-in location', selected.checkInAddress], ['Check-out location', selected.checkOutAddress]].map(([label, value]) => <View key={label} style={styles.detail}><Text style={shared.label}>{label}</Text><Text style={shared.value}>{displayValue(value)}</Text></View>) : null}
+        </AdminDetailSheet>
       </SafeAreaView>
     </AdminModuleGuard>
   );
@@ -88,7 +89,7 @@ export default function AdminAttendanceScreen({ navigation }) {
 
 const styles = StyleSheet.create({
   headerContent: { gap: spacing.md }, dateRow: { flexDirection: 'row', gap: spacing.md }, dateInput: { flex: 1 },
-  summary: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }, metric: { width: '31%', padding: spacing.md, backgroundColor: colors.primaryTint, borderRadius: 8 },
+  summary: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }, metric: { width: '48%', minHeight: 64, padding: spacing.md, backgroundColor: colors.primaryTint, borderRadius: 8 },
   metricValue: { color: colors.textHeading, fontWeight: '800', fontSize: 18 }, metricLabel: { marginTop: 3, color: colors.textSecondary, fontSize: 11, textTransform: 'capitalize' },
-  modalBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: colors.overlay }, modalCard: { maxHeight: '85%', gap: spacing.md, padding: spacing.xxl, paddingBottom: spacing.xxxl, backgroundColor: colors.surface, borderTopLeftRadius: 16, borderTopRightRadius: 16 }, detail: { paddingVertical: spacing.sm, borderBottomWidth: 1, borderBottomColor: colors.divider },
+  detail: { paddingVertical: spacing.sm, borderBottomWidth: 1, borderBottomColor: colors.divider },
 });

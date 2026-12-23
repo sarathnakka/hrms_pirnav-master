@@ -1,9 +1,13 @@
 import React from 'react';
-import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { StyleSheet } from 'react-native';
 
 import { colors, fontSizes, fontWeights, radii, shadows, sizes, spacing } from '../../theme';
 import { useAdminPermissions } from './AdminPermissionContext';
+import {
+  AdminScreenHeader,
+  AdminStatePanel,
+  AdminStatusBadge,
+} from './AdminUI';
 
 export function AdminModuleGuard({ moduleName, children }) {
   const { canView, isLoading } = useAdminPermissions();
@@ -14,40 +18,16 @@ export function AdminModuleGuard({ moduleName, children }) {
   return children;
 }
 
-export function AdminHeader({ navigation, title, subtitle, right }) {
-  return (
-    <View style={styles.header}>
-      <TouchableOpacity style={styles.iconButton} onPress={() => navigation.goBack()} accessibilityLabel="Go back">
-        <Ionicons name="arrow-back" size={21} color={colors.textHeading} />
-      </TouchableOpacity>
-      <View style={styles.headerCopy}>
-        <Text style={styles.title} numberOfLines={1}>{title}</Text>
-        {subtitle ? <Text style={styles.subtitle} numberOfLines={2}>{subtitle}</Text> : null}
-      </View>
-      {right || <View style={styles.iconButtonPlaceholder} />}
-    </View>
-  );
+export function AdminHeader({ navigation, title, subtitle, icon, right }) {
+  return <AdminScreenHeader navigation={navigation} title={title} subtitle={subtitle} icon={icon} right={right} />;
 }
 
 export function AdminMessage({ loading, icon = 'information-circle-outline', title, message, onRetry }) {
-  return (
-    <View style={styles.message}>
-      {loading ? <ActivityIndicator color={colors.primary} /> : <Ionicons name={icon} size={25} color={colors.primary} />}
-      <Text style={styles.messageTitle}>{title}</Text>
-      {message ? <Text style={styles.messageText}>{message}</Text> : null}
-      {onRetry ? (
-        <TouchableOpacity style={styles.retry} onPress={onRetry} accessibilityRole="button">
-          <Ionicons name="refresh" size={16} color={colors.primary} />
-          <Text style={styles.retryText}>Retry</Text>
-        </TouchableOpacity>
-      ) : null}
-    </View>
-  );
+  return <AdminStatePanel loading={loading} icon={icon} title={title} message={message} onAction={onRetry} tone={icon === 'alert-circle-outline' ? 'error' : 'neutral'} />;
 }
 
 export function AdminBadge({ label, tone = 'neutral' }) {
-  const toneStyle = tone === 'success' ? styles.badgeSuccess : tone === 'danger' ? styles.badgeDanger : tone === 'warning' ? styles.badgeWarning : styles.badgeNeutral;
-  return <Text style={[styles.badge, toneStyle]} numberOfLines={1}>{label || 'Unavailable'}</Text>;
+  return <AdminStatusBadge label={label} tone={tone} />;
 }
 
 export function getStatusTone(value) {
@@ -85,23 +65,4 @@ export const adminPhase3Styles = StyleSheet.create({
   actionText: { color: colors.white, fontSize: fontSizes.base, fontWeight: fontWeights.bold },
   pagination: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.md },
   pageText: { color: colors.textSecondary, fontSize: fontSizes.md, fontWeight: fontWeights.semibold },
-});
-
-const styles = StyleSheet.create({
-  header: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.screen, paddingVertical: spacing.lg, borderBottomWidth: 1, borderBottomColor: colors.divider, backgroundColor: colors.surface },
-  iconButton: { width: sizes.minTouchTarget, height: sizes.minTouchTarget, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill, backgroundColor: colors.primaryTint },
-  iconButtonPlaceholder: { width: sizes.minTouchTarget },
-  headerCopy: { flex: 1, minWidth: 0 },
-  title: { color: colors.textHeading, fontSize: fontSizes.headerTitle, fontWeight: fontWeights.extraBold },
-  subtitle: { marginTop: spacing.xs, color: colors.textSecondary, fontSize: fontSizes.sm, lineHeight: 16 },
-  message: { minHeight: 170, alignItems: 'center', justifyContent: 'center', padding: spacing.xxl, backgroundColor: colors.surface },
-  messageTitle: { marginTop: spacing.md, color: colors.textHeading, fontSize: fontSizes.body, fontWeight: fontWeights.bold, textAlign: 'center' },
-  messageText: { marginTop: spacing.sm, color: colors.textSecondary, fontSize: fontSizes.md, lineHeight: 18, textAlign: 'center' },
-  retry: { minHeight: sizes.minTouchTarget, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.lg, paddingHorizontal: spacing.xl, borderRadius: radii.md, borderWidth: 1, borderColor: colors.border },
-  retryText: { color: colors.primary, fontWeight: fontWeights.bold },
-  badge: { maxWidth: 130, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderRadius: radii.pill, overflow: 'hidden', fontSize: fontSizes.sm, fontWeight: fontWeights.bold },
-  badgeNeutral: { color: colors.textSecondary, backgroundColor: colors.mutedBackground },
-  badgeSuccess: { color: colors.success, backgroundColor: colors.successBackground },
-  badgeDanger: { color: colors.error, backgroundColor: colors.dangerBackground },
-  badgeWarning: { color: colors.warning, backgroundColor: colors.warningBackground },
 });
