@@ -67,6 +67,9 @@
       ]
     ],
     "extra": {
+      "attendanceSecurity": {
+        "googleCloudProjectNumber": "887638172525"
+      },
       "eas": {
         "projectId": "a6cc1c31-570d-4288-92b7-62c7937ff306"
       }

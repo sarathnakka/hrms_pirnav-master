@@ -3,6 +3,10 @@ import * as SecureStore from 'expo-secure-store';
 
 import { apiClient } from '../../services/apiClient';
 import {
+  getInstallationId,
+  getStoredInstallationId,
+} from '../../services/installationIdService';
+import {
   resetFcmDiagnostics,
   updateFcmDiagnostics,
 } from './fcmRegistrationDiagnostics';
@@ -24,7 +28,6 @@ export {
 
 const DEVICE_REGISTRATION_ENDPOINT = '/api/user-notifications/devices';
 const DEVICE_UNREGISTRATION_TIMEOUT_MS = 8000;
-const INSTALLATION_ID_KEY = 'peoplehrsync_installation_id';
 const NOTIFICATION_PERMISSION_ONBOARDING_KEY =
   'peoplehrsync_notification_permission_onboarding_v1';
 const NOTIFICATION_ONBOARDING_CAMPAIGN = 'peoplehrsync-fcm-launch-v1';
@@ -36,7 +39,6 @@ const permissionListeners = new Set();
 let notificationsModule = null;
 let notificationHandlerConfigured = false;
 let currentNativePushToken = '';
-let installationIdPromise = null;
 let registrationQueue = Promise.resolve();
 let registrationGeneration = 0;
 let registeredDeviceToken = '';
@@ -225,51 +227,6 @@ function getSafeHttpFailure(error) {
   if (error?.code === 'REQUEST_TIMEOUT') return 'Request timeout';
   if (error?.code === 'NETWORK_ERROR') return 'Network error';
   return 'Request error';
-}
-
-function createInstallationId() {
-  let timestamp = Date.now();
-  let performanceTimestamp = Math.floor(globalThis.performance?.now?.() || 0);
-
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (character) => {
-    let random = Math.random() * 16;
-
-    if (timestamp > 0) {
-      random = (timestamp + random) % 16;
-      timestamp = Math.floor(timestamp / 16);
-    } else {
-      random = (performanceTimestamp + random) % 16;
-      performanceTimestamp = Math.floor(performanceTimestamp / 16);
-    }
-
-    const value = character === 'x' ? random : (random % 4) + 8;
-    return Math.floor(value).toString(16);
-  });
-}
-
-async function getStoredInstallationId() {
-  return normalizeString(await SecureStore.getItemAsync(INSTALLATION_ID_KEY));
-}
-
-async function getInstallationId() {
-  if (!installationIdPromise) {
-    installationIdPromise = (async () => {
-      const storedInstallationId = await getStoredInstallationId();
-
-      if (storedInstallationId) {
-        return storedInstallationId;
-      }
-
-      const installationId = createInstallationId();
-      await SecureStore.setItemAsync(INSTALLATION_ID_KEY, installationId);
-      return installationId;
-    })().catch((error) => {
-      installationIdPromise = null;
-      throw error;
-    });
-  }
-
-  return installationIdPromise;
 }
 
 function findPendingRegistration(deviceToken, sessionToken) {

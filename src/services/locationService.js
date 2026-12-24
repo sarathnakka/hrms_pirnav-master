@@ -1,5 +1,13 @@
 import * as Location from 'expo-location';
 import { Alert } from 'react-native';
+import {
+  ATTENDANCE_LOCATION_MAX_ACCURACY_METERS,
+  ATTENDANCE_LOCATION_MAX_AGE_MS,
+  getMockLocationStatus,
+  validateAttendanceLocationContext,
+} from './attendanceLocationGuard';
+
+const DEFAULT_GPS_WAIT_MS = 30000;
 
 function formatAddress(place = {}) {
   return [
@@ -50,10 +58,54 @@ async function resolveWithin(promise, waitMs) {
   }
 }
 
+async function resolveGpsWithin(promise, waitMs) {
+  if (!Number.isFinite(waitMs)) return promise;
+
+  let timeoutId;
+  const timedOut = Symbol('gps-timeout');
+  try {
+    const result = await Promise.race([
+      promise,
+      new Promise((resolve) => {
+        timeoutId = setTimeout(() => resolve(timedOut), Math.max(0, waitMs));
+      }),
+    ]);
+    return result === timedOut ? null : result;
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+}
+
+function showLocationFailure(code, message, details = {}) {
+  if (code === 'MOCK_LOCATION_DETECTED') {
+    Alert.alert('Location Not Trusted', message);
+    return;
+  }
+  if (code === 'LOCATION_SERVICES_DISABLED') {
+    Alert.alert('Location Services Disabled', message);
+    return;
+  }
+  if (code === 'LOCATION_PRECISE_PERMISSION_REQUIRED') {
+    Alert.alert('Precise Location Required', message);
+    return;
+  }
+  if (code === 'LOCATION_ACCURACY_TOO_LOW') {
+    Alert.alert(
+      'Low Location Accuracy',
+      `GPS accuracy is too low (${Math.round(details.accuracy)}m). Please move to an open area with better GPS signal.`
+    );
+    return;
+  }
+  Alert.alert('Location Error', message);
+}
+
 export async function getCurrentLocation({
   requestPermission = true,
   showAlerts = true,
   addressWaitMs = Number.POSITIVE_INFINITY,
+  gpsWaitMs = DEFAULT_GPS_WAIT_MS,
+  maxAgeMs = ATTENDANCE_LOCATION_MAX_AGE_MS,
+  maxAccuracyMeters = ATTENDANCE_LOCATION_MAX_ACCURACY_METERS,
   onStage,
 } = {}) {
   try {
@@ -85,37 +137,70 @@ export async function getCurrentLocation({
       };
     }
 
+    if (permissionResult?.android?.accuracy && permissionResult.android.accuracy !== 'fine') {
+      const failure = {
+        success: false,
+        code: 'LOCATION_PRECISE_PERMISSION_REQUIRED',
+        message: 'Precise location access is required to mark attendance.',
+      };
+      if (showAlerts) showLocationFailure(failure.code, failure.message);
+      return failure;
+    }
+
+    const servicesEnabled = typeof Location.hasServicesEnabledAsync === 'function'
+      ? await Location.hasServicesEnabledAsync()
+      : true;
+    if (!servicesEnabled) {
+      const failure = {
+        success: false,
+        code: 'LOCATION_SERVICES_DISABLED',
+        message: 'Turn on location services and try again.',
+      };
+      if (showAlerts) showLocationFailure(failure.code, failure.message);
+      return failure;
+    }
+
     const gpsStartedAt = Date.now();
     emitLocationStage(onStage, 'gps-start');
-    const locationData = await Location.getCurrentPositionAsync({
-      accuracy: Location.Accuracy.High,
-    });
+    const locationData = await resolveGpsWithin(
+      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High }),
+      gpsWaitMs
+    );
 
     if (!locationData || !locationData.coords) {
-      if (showAlerts) {
-        Alert.alert('Location Error', 'Unable to acquire GPS coordinates. Please try again.');
-      }
-      return { success: false, message: 'Unable to get location' };
+      const failure = {
+        success: false,
+        code: 'LOCATION_TIMEOUT',
+        message: 'Unable to acquire a current GPS location. Please try again.',
+      };
+      if (showAlerts) showLocationFailure(failure.code, failure.message);
+      return failure;
     }
 
     const { latitude, longitude, accuracy } = locationData.coords;
-    const capturedAt = Date.now();
+    const capturedAt = Number(locationData.timestamp);
+    const mockLocationStatus = getMockLocationStatus(locationData.mocked);
+    const validation = validateAttendanceLocationContext(
+      { latitude, longitude, accuracy, capturedAt, mockLocationStatus },
+      { maxAgeMs, maxAccuracyMeters }
+    );
     const gpsDetails = {
-      durationMs: capturedAt - gpsStartedAt,
-      accuracyAccepted: !accuracy || accuracy <= 200,
+      durationMs: Date.now() - gpsStartedAt,
+      accuracyAccepted: validation.code !== 'LOCATION_ACCURACY_TOO_LOW',
     };
     emitLocationStage(onStage, 'gps-end', gpsDetails);
     emitLocationStage(onStage, 'gps-fix', gpsDetails);
 
-    // Check accuracy threshold (>200 meters warning)
-    if (accuracy && accuracy > 200) {
-      if (showAlerts) {
-        Alert.alert(
-          'Low Location Accuracy',
-          `GPS accuracy is too low (${Math.round(accuracy)}m). Please move to an open area with better GPS signal.`
-        );
-      }
-      return { success: false, message: 'Location accuracy too low', accuracy };
+    if (!validation.valid) {
+      const failure = {
+        success: false,
+        code: validation.code,
+        message: validation.message,
+        accuracy,
+        mockLocationStatus: validation.mockLocationStatus,
+      };
+      if (showAlerts) showLocationFailure(failure.code, failure.message, { accuracy });
+      return failure;
     }
 
     const geocodeStartedAt = Date.now();
@@ -154,11 +239,14 @@ export async function getCurrentLocation({
     return {
       success: true,
       capturedAt,
+      mockLocationStatus,
       location: {
         latitude,
         longitude,
         accuracy: accuracy ? Math.round(accuracy) : 10,
         address,
+        capturedAt,
+        mockLocationStatus,
       },
     };
   } catch (error) {

@@ -1,20 +1,20 @@
+import { validateAttendanceLocationContext } from '../../services/attendanceLocationGuard';
+
 export function isUsableAttendanceLocation(result, {
   now = Date.now(),
   maxAgeMs = 30000,
   maxAccuracyMeters = 200,
 } = {}) {
-  const location = result?.location;
-  const accuracy = Number(location?.accuracy || 0);
-  const ageMs = now - Number(result?.capturedAt || 0);
-
-  return Boolean(
-    result?.success &&
-    Number.isFinite(Number(location?.latitude)) &&
-    Number.isFinite(Number(location?.longitude)) &&
-    (!accuracy || accuracy <= maxAccuracyMeters) &&
-    ageMs >= 0 &&
-    ageMs <= maxAgeMs
-  );
+  if (!result?.success) return false;
+  return validateAttendanceLocationContext(
+    {
+      ...result.location,
+      capturedAt: result.capturedAt ?? result.location?.capturedAt,
+      mockLocationStatus:
+        result.mockLocationStatus ?? result.location?.mockLocationStatus,
+    },
+    { now, maxAgeMs, maxAccuracyMeters }
+  ).valid;
 }
 
 export function getOrCreateAttemptLocationPromise(attempt, key, factory) {

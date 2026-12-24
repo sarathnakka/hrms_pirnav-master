@@ -1,4 +1,8 @@
 import { apiClient } from '../../services/apiClient';
+import {
+  ATTENDANCE_LOCATION_MAX_AGE_MS,
+  validateAttendanceLocationContext,
+} from '../../services/attendanceLocationGuard';
 import { getUserSession } from '../auth/authStorage';
 
 async function getToken() {
@@ -41,12 +45,22 @@ export function buildAttendanceFormData({
   address = '',
   locationChangeReason = '',
   verificationId = '',
+  securityAttemptId = '',
+  securityAuthorizationToken = '',
+  idempotencyKey = '',
 }) {
   if (!selfie?.uri) {
     throw new Error('A captured attendance selfie is required.');
   }
 
-  if (!Number.isFinite(Number(latitude)) || !Number.isFinite(Number(longitude))) {
+  if (
+    !Number.isFinite(Number(latitude)) ||
+    !Number.isFinite(Number(longitude)) ||
+    Number(latitude) < -90 ||
+    Number(latitude) > 90 ||
+    Number(longitude) < -180 ||
+    Number(longitude) > 180
+  ) {
     throw new Error('A valid attendance location is required.');
   }
 
@@ -73,16 +87,72 @@ export function buildAttendanceFormData({
     formData.append('LivenessVerificationToken', ticket);
   }
 
+  const normalizedSecurityAttemptId = String(securityAttemptId || '').trim();
+  const normalizedSecurityToken = String(securityAuthorizationToken || '').trim();
+  const normalizedIdempotencyKey = String(idempotencyKey || '').trim();
+  if (normalizedSecurityAttemptId || normalizedSecurityToken || normalizedIdempotencyKey) {
+    if (!normalizedSecurityAttemptId || !normalizedSecurityToken || !normalizedIdempotencyKey) {
+      throw new Error('Complete attendance security authorization is required.');
+    }
+    formData.append('SecurityAttemptId', normalizedSecurityAttemptId);
+    formData.append('SecurityAuthorizationToken', normalizedSecurityToken);
+    formData.append('IdempotencyKey', normalizedIdempotencyKey);
+  }
+
   return formData;
 }
 
+function rejectUntrustedLocation(payload, { allowEstablishedContext = false } = {}) {
+  const validation = validateAttendanceLocationContext(payload, {
+    maxAgeMs: allowEstablishedContext
+      ? Number.POSITIVE_INFINITY
+      : ATTENDANCE_LOCATION_MAX_AGE_MS,
+  });
+  if (validation.valid) return null;
+  return {
+    success: false,
+    code: validation.code,
+    message: validation.message,
+  };
+}
+
 export async function checkInAttendance(
-  { selfie, latitude, longitude, address = '', verificationId = '' },
+  {
+    selfie,
+    latitude,
+    longitude,
+    accuracy,
+    capturedAt,
+    mockLocationStatus,
+    address = '',
+    verificationId = '',
+    securityAttemptId = '',
+    securityAuthorizationToken = '',
+    idempotencyKey = '',
+  },
   { onLifecycleEvent } = {}
 ) {
+  const locationFailure = rejectUntrustedLocation({
+    latitude,
+    longitude,
+    accuracy,
+    capturedAt,
+    mockLocationStatus,
+  });
+  if (locationFailure) return locationFailure;
+
   const authSession = await getAttendanceAuthSession();
   const token = authSession.token;
-  const payload = buildAttendanceFormData({ selfie, latitude, longitude, address, verificationId });
+  const payload = buildAttendanceFormData({
+    selfie,
+    latitude,
+    longitude,
+    address,
+    verificationId,
+    securityAttemptId,
+    securityAuthorizationToken,
+    idempotencyKey,
+  });
 
   const result = await toResult(
     requestWithFallback('/api/Attendance/checkin', '/Attendance/checkin', (endpoint) =>
@@ -108,10 +178,22 @@ export async function checkOutAttendance({
   selfie,
   latitude,
   longitude,
+  accuracy,
+  capturedAt,
+  mockLocationStatus,
   address = '',
   locationChangeReason = '',
   verificationId = '',
+  securityAttemptId = '',
+  securityAuthorizationToken = '',
+  idempotencyKey = '',
 }, { onLifecycleEvent } = {}) {
+  const locationFailure = rejectUntrustedLocation(
+    { latitude, longitude, accuracy, capturedAt, mockLocationStatus },
+    { allowEstablishedContext: Boolean(String(locationChangeReason || '').trim()) }
+  );
+  if (locationFailure) return locationFailure;
+
   const authSession = await getAttendanceAuthSession();
   const token = authSession.token;
   const payload = buildAttendanceFormData({
@@ -121,6 +203,9 @@ export async function checkOutAttendance({
     address,
     locationChangeReason,
     verificationId,
+    securityAttemptId,
+    securityAuthorizationToken,
+    idempotencyKey,
   });
 
   const result = await toResult(

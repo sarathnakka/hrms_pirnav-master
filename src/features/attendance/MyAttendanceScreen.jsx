@@ -8,6 +8,7 @@ import {
   FlatList,
   Linking,
   Modal,
+  Platform,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -16,6 +17,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import * as Crypto from 'expo-crypto';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -51,6 +53,12 @@ import {
   recordAttendanceLocationStage,
 } from './attendanceLocationTelemetry';
 import { executeBiometricStage } from './attendanceBiometricFlow';
+import {
+  authorizeAttendanceSecurity,
+  getAttendanceSecurityMutationFields,
+  isMatchingSecurityAttempt,
+  isSecurityAuthorizationUsable,
+} from './attendanceSecurityFlow';
 import { removeAttendanceSelfie } from './attendanceSelfieUtils';
 import {
   FACE_CONSENT_VERSION,
@@ -67,6 +75,11 @@ function devBiometricStage(event, details) {
 const DEFAULT_CHECK_IN_START_TIME = '08:55:00';
 const ATTENDANCE_LOCATION_MAX_AGE_MS = 30000;
 const ATTENDANCE_ADDRESS_WAIT_MS = 500;
+const TERMINAL_LOCATION_FAILURE_CODES = new Set([
+  'MOCK_LOCATION_DETECTED',
+  'LOCATION_SERVICES_DISABLED',
+  'LOCATION_PRECISE_PERMISSION_REQUIRED',
+]);
 const REASON_SUBMISSION_STATE = {
   IDLE: 'idle',
   SUBMITTING: 'submitting',
@@ -1152,9 +1165,21 @@ export default function MyAttendanceScreen() {
       locationStages: {},
       emittedLocationStages: new Set(),
       timing: null,
+      idempotencyKey: Crypto.randomUUID(),
+      security: null,
     };
     attendanceAttemptSequenceRef.current = attempt.id;
     attendanceAttemptRef.current = attempt;
+
+    return attempt;
+  }, []);
+
+  const startAttemptLocation = useCallback((attempt, { force = false } = {}) => {
+    if (force) {
+      attempt.locationPromise = null;
+      attempt.foregroundLocationPromise = null;
+      attempt.locationResolved = false;
+    }
     attempt.locationPromise = getOrCreateAttemptLocationPromise(
       attempt,
       'locationPromise',
@@ -1168,8 +1193,6 @@ export default function MyAttendanceScreen() {
         return result;
       })
     );
-
-    return attempt;
   }, [recordAttemptLocationStage]);
 
   const cancelAttendanceAttempt = useCallback((attempt = attendanceAttemptRef.current) => {
@@ -1178,6 +1201,7 @@ export default function MyAttendanceScreen() {
   }, []);
 
   const resolveAttendanceLocation = useCallback(async (attempt) => {
+    if (!attempt.locationPromise) startAttemptLocation(attempt);
     const wasResolvedAtContinue = attempt.locationResolved;
     let result = await attempt.locationPromise;
 
@@ -1194,6 +1218,14 @@ export default function MyAttendanceScreen() {
       attempt.timing?.mark('location-ready', {
         source: wasResolvedAtContinue ? 'prefetched' : 'prefetch-in-flight',
       });
+      return result;
+    }
+
+    if (TERMINAL_LOCATION_FAILURE_CODES.has(result?.code)) {
+      Alert.alert(
+        result.code === 'MOCK_LOCATION_DETECTED' ? 'Location Not Trusted' : 'Location Required',
+        result.message || 'Your current location could not be trusted for attendance.'
+      );
       return result;
     }
 
@@ -1219,7 +1251,7 @@ export default function MyAttendanceScreen() {
       attempt.timing?.mark('location-ready', { source: 'foreground' });
     }
     return result;
-  }, [recordAttemptLocationStage]);
+  }, [recordAttemptLocationStage, startAttemptLocation]);
 
   const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
@@ -1237,12 +1269,57 @@ export default function MyAttendanceScreen() {
     }
   }, [activeTab, clearExpiredAttendanceMutationGuard, loadAttendanceSettings, loadFaceProfileStatus, loadHistoryData, loadTodayStatus]);
 
-  const launchAttendanceCamera = useCallback((type) => {
-    startAttendanceAttempt(type);
+  const launchAttendanceCamera = useCallback((type, existingAttempt = null) => {
+    const attempt = existingAttempt || startAttendanceAttempt(type);
+    if (Platform.OS !== 'android' && !attempt.locationPromise) {
+      startAttemptLocation(attempt);
+    }
     setCameraMode(faceProfileStatus?.allowAlternativeAttendance ? 'manual' : 'verification');
     setBiometricPhase(BIOMETRIC_PHASE.DETECTING);
     setSelfieFlowType(type);
-  }, [faceProfileStatus?.allowAlternativeAttendance, startAttendanceAttempt]);
+  }, [faceProfileStatus?.allowAlternativeAttendance, startAttendanceAttempt, startAttemptLocation]);
+
+  const prepareAttendanceSecurityAndLaunch = useCallback(async (type) => {
+    if (Platform.OS !== 'android') {
+      launchAttendanceCamera(type);
+      return;
+    }
+    if (attendanceAttemptRef.current && !attendanceAttemptRef.current.cancelled) return;
+
+    const attempt = startAttendanceAttempt(type);
+    const isCurrent = () => !attempt.cancelled && attendanceAttemptRef.current === attempt;
+    type === 'checkin' ? setIsCheckingIn(true) : setIsCheckingOut(true);
+    setAttendanceSubmissionStage('security');
+    try {
+      const result = await authorizeAttendanceSecurity({
+        attendanceType: type,
+        getValidatedLocation: () => resolveAttendanceLocation(attempt),
+        isCurrent,
+      });
+      if (!isCurrent()) return;
+      if (!result.success) {
+        cancelAttendanceAttempt(attempt);
+        attendanceFlowLockRef.current = false;
+        setBiometricPhase(BIOMETRIC_PHASE.IDLE);
+        if (!result.cancelled) {
+          Alert.alert('Attendance Verification Failed', result.message || 'Unable to verify this attendance attempt. Please try again.');
+        }
+        return;
+      }
+      attempt.security = result.security;
+      launchAttendanceCamera(type, attempt);
+    } catch {
+      if (isCurrent()) {
+        cancelAttendanceAttempt(attempt);
+        attendanceFlowLockRef.current = false;
+        setBiometricPhase(BIOMETRIC_PHASE.IDLE);
+        Alert.alert('Attendance Verification Failed', 'Unable to verify this attendance attempt. Please try again.');
+      }
+    } finally {
+      type === 'checkin' ? setIsCheckingIn(false) : setIsCheckingOut(false);
+      setAttendanceSubmissionStage('');
+    }
+  }, [cancelAttendanceAttempt, launchAttendanceCamera, resolveAttendanceLocation, startAttendanceAttempt]);
 
   const beginFaceAttendance = useCallback(async (type) => {
     if (faceStatusError || !faceProfileStatus) {
@@ -1267,7 +1344,7 @@ export default function MyAttendanceScreen() {
     try {
       const permission = await getLocationPermissionStatus();
       if (permission?.status === 'granted') {
-        launchAttendanceCamera(type);
+        await prepareAttendanceSecurityAndLaunch(type);
         return;
       }
 
@@ -1285,7 +1362,7 @@ export default function MyAttendanceScreen() {
         message: 'Location permission status could not be checked. Please try again.',
       });
     }
-  }, [faceProfileStatus, faceStatusError, launchAttendanceCamera]);
+  }, [faceProfileStatus, faceStatusError, prepareAttendanceSecurityAndLaunch]);
 
   const cancelLocationPermission = useCallback(() => {
     setLocationPermissionRequest(null);
@@ -1309,7 +1386,7 @@ export default function MyAttendanceScreen() {
         return;
       }
       setLocationPermissionRequest(null);
-      launchAttendanceCamera(request.type);
+      await prepareAttendanceSecurityAndLaunch(request.type);
     } catch {
       setLocationPermissionRequest((current) => current ? {
         ...current,
@@ -1318,7 +1395,7 @@ export default function MyAttendanceScreen() {
     } finally {
       setIsRequestingLocationPermission(false);
     }
-  }, [isRequestingLocationPermission, launchAttendanceCamera, locationPermissionRequest]);
+  }, [isRequestingLocationPermission, locationPermissionRequest, prepareAttendanceSecurityAndLaunch]);
 
   useEffect(() => {
     if (!locationPermissionRequest || locationPermissionRequest.canAskAgain) return undefined;
@@ -1328,11 +1405,11 @@ export default function MyAttendanceScreen() {
       if (permission?.status === 'granted' && locationPermissionRequest) {
         const { type } = locationPermissionRequest;
         setLocationPermissionRequest(null);
-        launchAttendanceCamera(type);
+        prepareAttendanceSecurityAndLaunch(type);
       }
     });
     return () => subscription.remove();
-  }, [launchAttendanceCamera, locationPermissionRequest]);
+  }, [locationPermissionRequest, prepareAttendanceSecurityAndLaunch]);
 
   const handleCheckInPress = async () => {
     const now = new Date();
@@ -1386,13 +1463,55 @@ export default function MyAttendanceScreen() {
     setBiometricPhase(BIOMETRIC_PHASE.IDLE);
   }, [cancelAttendanceAttempt]);
 
+  const resolveAttendanceSubmissionContext = useCallback(async (attempt, flowType) => {
+    if (Platform.OS !== 'android') {
+      const locationResult = await resolveAttendanceLocation(attempt);
+      return locationResult.success ? { success: true, locationResult, securityFields: {} } : locationResult;
+    }
+
+    const hasFreshBoundLocation = isUsableAttendanceLocation(attempt.security?.locationResult, {
+      maxAgeMs: ATTENDANCE_LOCATION_MAX_AGE_MS,
+      maxAccuracyMeters: 200,
+    });
+    if (hasFreshBoundLocation && isSecurityAuthorizationUsable(attempt.security)) {
+      const mutation = getAttendanceSecurityMutationFields(attempt);
+      return {
+        ...mutation,
+        locationResult: attempt.security.locationResult,
+        securityFields: mutation.fields,
+      };
+    }
+
+    if (!hasFreshBoundLocation) startAttemptLocation(attempt, { force: true });
+    const isCurrent = () => !attempt.cancelled && attendanceAttemptRef.current === attempt;
+    const renewed = await authorizeAttendanceSecurity({
+      attendanceType: flowType,
+      getValidatedLocation: () => resolveAttendanceLocation(attempt),
+      isCurrent,
+    });
+    if (!renewed.success) return renewed;
+    attempt.security = renewed.security;
+    const mutation = getAttendanceSecurityMutationFields(attempt);
+    return {
+      ...mutation,
+      locationResult: renewed.security.locationResult,
+      securityFields: mutation.fields,
+    };
+  }, [resolveAttendanceLocation, startAttemptLocation]);
+
   const handleSelfieConfirmed = useCallback(async (selfie, verificationId = '', explicitFlowType = '') => {
     const flowType = explicitFlowType || selfieFlowType;
     if (!flowType || !selfie?.uri) return;
-    const attempt =
-      attendanceAttemptRef.current?.type === flowType
-        ? attendanceAttemptRef.current
-        : startAttendanceAttempt(flowType);
+    const existingAttempt = attendanceAttemptRef.current?.type === flowType
+      ? attendanceAttemptRef.current
+      : null;
+    if (Platform.OS === 'android' && !existingAttempt) {
+      removeAttendanceSelfie(selfie);
+      attendanceFlowLockRef.current = false;
+      Alert.alert('Attendance Verification Expired', 'Please start the attendance verification again.');
+      return;
+    }
+    const attempt = existingAttempt || startAttendanceAttempt(flowType);
     const timing = attempt.timing || createAttendanceTiming(flowType, selfie, { attemptId: attempt.id });
     attachAttendanceLocationTiming(attempt, timing);
     setSelfieFlowType('');
@@ -1402,19 +1521,21 @@ export default function MyAttendanceScreen() {
       setAttendanceSubmissionStage('location');
       setBiometricPhase(BIOMETRIC_PHASE.LOCATION);
       try {
-        const locResult = await resolveAttendanceLocation(attempt);
-        if (!locResult.success) {
-          timing.mark(locResult.cancelled ? 'cancelled' : 'location-failed');
+        const context = await resolveAttendanceSubmissionContext(attempt, flowType);
+        if (!context.success) {
+          timing.mark(context.cancelled ? 'cancelled' : 'location-failed');
           removeAttendanceSelfie(selfie);
           cancelAttendanceAttempt(attempt);
           attendanceFlowLockRef.current = false;
+          setBiometricPhase(BIOMETRIC_PHASE.IDLE);
+          if (!context.cancelled && context.message) Alert.alert('Attendance Verification Failed', context.message);
           return;
         }
 
         setAttendanceSubmissionStage('submitting');
         setBiometricPhase(BIOMETRIC_PHASE.SUBMITTING);
         const res = await checkInAttendance(
-          { ...locResult.location, selfie, verificationId },
+          { ...context.locationResult.location, ...context.securityFields, selfie, verificationId },
           { onLifecycleEvent: createRequestLifecycleTiming(timing) }
         );
         if (res.success) {
@@ -1481,25 +1602,27 @@ export default function MyAttendanceScreen() {
     setLastCheckoutVerificationId(verificationId);
 
     try {
-      const locResult = await resolveAttendanceLocation(attempt);
-      if (!locResult.success) {
+      const context = await resolveAttendanceSubmissionContext(attempt, flowType);
+      if (!context.success) {
         lastCheckoutSelfieRef.current = null;
         setLastCheckoutSelfie(null);
         lastCheckoutVerificationIdRef.current = '';
         setLastCheckoutVerificationId('');
-        timing.mark(locResult.cancelled ? 'cancelled' : 'location-failed');
+        timing.mark(context.cancelled ? 'cancelled' : 'location-failed');
         removeAttendanceSelfie(selfie);
         checkoutTimingRef.current = null;
         cancelAttendanceAttempt(attempt);
         attendanceFlowLockRef.current = false;
+        setBiometricPhase(BIOMETRIC_PHASE.IDLE);
+        if (!context.cancelled && context.message) Alert.alert('Attendance Verification Failed', context.message);
         return;
       }
 
-      setLastCapturedLocation(locResult.location);
+      setLastCapturedLocation(context.locationResult.location);
       setAttendanceSubmissionStage('submitting');
       setBiometricPhase(BIOMETRIC_PHASE.SUBMITTING);
       const res = await checkOutAttendance(
-        { ...locResult.location, selfie, verificationId },
+        { ...context.locationResult.location, ...context.securityFields, selfie, verificationId },
         { onLifecycleEvent: createRequestLifecycleTiming(timing) }
       );
 
@@ -1523,6 +1646,18 @@ export default function MyAttendanceScreen() {
           verificationId;
         lastCheckoutVerificationIdRef.current = continuedVerificationId;
         setLastCheckoutVerificationId(continuedVerificationId);
+        const continuedSecurityAttemptId =
+          res.data?.securityAttemptId ||
+          res.data?.SecurityAttemptId ||
+          res.data?.data?.securityAttemptId;
+        if (continuedSecurityAttemptId && !isMatchingSecurityAttempt(attempt, continuedSecurityAttemptId)) {
+          removeAttendanceSelfie(selfie);
+          cancelAttendanceAttempt(attempt);
+          attendanceFlowLockRef.current = false;
+          Alert.alert('Checkout Verification Failed', 'The checkout continuation did not match this attendance attempt. Please start again.');
+          return;
+        }
+        attempt.continuationExpiresAt = Date.now() + (5 * 60 * 1000);
         timing.mark('location-reason-required');
         setReasonSubmissionError('');
         setReasonSubmissionState(REASON_SUBMISSION_STATE.IDLE);
@@ -1585,6 +1720,7 @@ export default function MyAttendanceScreen() {
     completeCheckInSuccess,
     completeReasonCheckoutSuccess,
     resolveAttendanceLocation,
+    resolveAttendanceSubmissionContext,
     selfieFlowType,
     startAttendanceAttempt,
     verifyCheckInRecorded,
@@ -1778,6 +1914,15 @@ export default function MyAttendanceScreen() {
       return;
     }
 
+    const continuationAttempt = attendanceAttemptRef.current;
+    const continuationSecurity = Platform.OS === 'android'
+      ? getAttendanceSecurityMutationFields(continuationAttempt, { allowContinuation: true })
+      : { success: true, fields: {} };
+    if (continuationAttempt?.type !== 'checkout' || !continuationSecurity.success) {
+      Alert.alert('Checkout Verification Expired', 'Please close this message and start Check Out again.');
+      return;
+    }
+
     reasonSubmissionLockRef.current = true;
     setReasonSubmissionState(REASON_SUBMISSION_STATE.SUBMITTING);
     setIsSubmittingReason(true);
@@ -1788,6 +1933,7 @@ export default function MyAttendanceScreen() {
       selfie: lastCheckoutSelfie,
       locationChangeReason: trimmedReason,
       verificationId: lastCheckoutVerificationId,
+      ...continuationSecurity.fields,
     };
     const timing =
       checkoutTimingRef.current || createAttendanceTiming('checkout', lastCheckoutSelfie, {
@@ -1814,7 +1960,12 @@ export default function MyAttendanceScreen() {
         return;
       }
 
-      if (res.code === 'SESSION_EXPIRED' || res.code === 'TICKET_REUSED') {
+      if (
+        res.code === 'SESSION_EXPIRED' ||
+        res.code === 'TICKET_REUSED' ||
+        res.code === 'SECURITY_AUTHORIZATION_EXPIRED' ||
+        res.code === 'SECURITY_AUTHORIZATION_REUSED'
+      ) {
         const expiredSelfie = lastCheckoutSelfieRef.current;
         lastCheckoutSelfieRef.current = null;
         setLastCheckoutSelfie(null);
@@ -2395,12 +2546,16 @@ export default function MyAttendanceScreen() {
           <View style={styles.submissionCard} accessibilityLiveRegion="polite">
             <ActivityIndicator color={colors.primary} size="large" />
             <Text style={styles.submissionTitle}>
-              {biometricPhase === BIOMETRIC_PHASE.LOCATION || attendanceSubmissionStage === 'location'
+              {attendanceSubmissionStage === 'security'
+                ? 'Verifying attendance...'
+                : biometricPhase === BIOMETRIC_PHASE.LOCATION || attendanceSubmissionStage === 'location'
                 ? 'Getting location...'
                 : isCheckingOut ? 'Marking check-out...' : 'Marking check-in...'}
             </Text>
             <Text style={styles.submissionText}>
-              {biometricPhase === BIOMETRIC_PHASE.LOCATION || attendanceSubmissionStage === 'location'
+              {attendanceSubmissionStage === 'security'
+                ? 'Confirming this device and location before face verification.'
+                : biometricPhase === BIOMETRIC_PHASE.LOCATION || attendanceSubmissionStage === 'location'
                 ? 'Confirming your current location for this attendance attempt.'
                 : 'Securely submitting your verified attendance.'}
             </Text>
