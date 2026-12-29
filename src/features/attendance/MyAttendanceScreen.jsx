@@ -1657,7 +1657,11 @@ export default function MyAttendanceScreen() {
           Alert.alert('Checkout Verification Failed', 'The checkout continuation did not match this attendance attempt. Please start again.');
           return;
         }
-        attempt.continuationExpiresAt = Date.now() + (5 * 60 * 1000);
+        // The 400 response does not expose the backend's extended expiry.
+        attempt.continuationExpiresAt = Math.min(
+          attempt.security?.authorizationExpiresAt || 0,
+          Date.now() + (5 * 60 * 1000)
+        );
         timing.mark('location-reason-required');
         setReasonSubmissionError('');
         setReasonSubmissionState(REASON_SUBMISSION_STATE.IDLE);

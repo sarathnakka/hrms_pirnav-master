@@ -243,7 +243,7 @@ export async function getCurrentLocation({
       location: {
         latitude,
         longitude,
-        accuracy: accuracy ? Math.round(accuracy) : 10,
+        accuracy,
         address,
         capturedAt,
         mockLocationStatus,

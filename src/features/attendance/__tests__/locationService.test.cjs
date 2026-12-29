@@ -126,6 +126,30 @@ test('returns accurate coordinates without waiting indefinitely for optional add
   assert.ok(stages.includes('gps-fix'));
 });
 
+test('preserves native fractional accuracy and rejects absent accuracy instead of fabricating it', async () => {
+  const { api } = loadLocationService({
+    getCurrentPositionAsync: async () => ({
+      coords: { latitude: 17.4, longitude: 78.3, accuracy: 12.75 },
+      timestamp: Date.now(),
+      mocked: false,
+    }),
+  });
+  const result = await api.getCurrentLocation({ showAlerts: false, addressWaitMs: 0 });
+  assert.equal(result.success, true);
+  assert.equal(result.location.accuracy, 12.75);
+
+  const missing = loadLocationService({
+    getCurrentPositionAsync: async () => ({
+      coords: { latitude: 17.4, longitude: 78.3, accuracy: null },
+      timestamp: Date.now(),
+      mocked: false,
+    }),
+  });
+  const rejected = await missing.api.getCurrentLocation({ showAlerts: false });
+  assert.equal(rejected.success, false);
+  assert.equal(rejected.code, 'LOCATION_ACCURACY_INVALID');
+});
+
 test('keeps the existing 200 meter accuracy rejection', async () => {
   const { api, alerts } = loadLocationService({
     getCurrentPositionAsync: async () => ({

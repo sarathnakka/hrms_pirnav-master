@@ -64,10 +64,11 @@ export function validateAttendanceLocationContext(
   }
 
   if (
-    accuracy !== null &&
-    accuracy !== undefined &&
-    accuracy !== '' &&
-    (!Number.isFinite(Number(accuracy)) || Number(accuracy) < 0)
+    accuracy === null ||
+    accuracy === undefined ||
+    accuracy === '' ||
+    !Number.isFinite(Number(accuracy)) ||
+    Number(accuracy) < 0
   ) {
     return {
       valid: false,
