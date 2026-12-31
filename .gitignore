@@ -40,3 +40,8 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Local attendance network module build output
+/modules/attendance-network-evidence/android/build/
+/modules/attendance-network-evidence/android/.gradle/
+/modules/attendance-network-evidence/android/.cxx/

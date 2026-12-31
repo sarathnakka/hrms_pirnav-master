@@ -29,6 +29,7 @@ function loadFlow() {
       computeAttendanceRequestHash: async () => ({ requestHash: 'request-hash' }),
     },
     './attendanceIntegrityProvider': { requestIntegrityToken: async () => ({ success: true, token: 'default' }) },
+    './attendanceNetworkEvidence': { getAttendanceNetworkEvidence: async () => ({ isVpnOrProxyDetected: null, networkTransport: 'unknown' }) },
     './attendanceSecurityApi': {
       createAttendanceSecurityChallenge: async () => ({ success: false }),
       verifyAttendanceSecurity: async () => ({ success: false }),
@@ -87,8 +88,38 @@ test('uses one device hash and one immutable GPS snapshot across challenge, hash
   assert.equal(calls[2][1].deviceIdHash, 'device-hash');
   assert.equal(calls[2][1].integrityToken, 'integrity-token');
   assert.equal(calls[2][1].isMockLocationReported, null);
+  assert.equal(calls[2][1].isVpnOrProxyDetected, null);
+  assert.equal(calls[2][1].networkTransport, 'unknown');
   assert.equal(result.security.locationResult.location.latitude, calls[2][1].latitude);
   assert.equal(result.security.locationResult.location.capturedAt, calls[2][1].locationTimestampMs);
+});
+
+test('CheckIn and CheckOut forward fresh network evidence without changing integrity hash', async () => {
+  const flow = loadFlow();
+  for (const attendanceType of ['checkin', 'checkout']) {
+    const order = [];
+    let observedRequest;
+    const result = await flow.authorizeAttendanceSecurity({
+      attendanceType,
+      deviceIdHashProvider: async () => 'device-hash',
+      challengeProvider: async () => ({ success: true, data: { attemptId: ATTEMPT, challengeNonce: 'nonce', requireIntegrityToken: true } }),
+      getValidatedLocation: async () => location(),
+      integrityProvider: async (hash) => { order.push('integrity'); assert.equal(hash, 'request-hash'); return { success: true, token: 'token' }; },
+      networkEvidenceProvider: async () => { order.push('network'); return { isVpnOrProxyDetected: true, networkTransport: 'wifi+vpn' }; },
+      verificationProvider: async (request) => {
+        order.push('verify');
+        observedRequest = request;
+        return { success: true, data: { attemptId: ATTEMPT, securityAuthorizationToken: 'authorization', expiresAt: Date.now() + 60000 } };
+      },
+    });
+    assert.equal(result.success, true);
+    assert.deepEqual(order, ['integrity', 'network', 'verify']);
+    assert.equal(observedRequest.isVpnOrProxyDetected, true);
+    assert.equal(observedRequest.networkTransport, 'wifi+vpn');
+    assert.equal(observedRequest.latitude, 17.44);
+    assert.equal(observedRequest.integrityToken, 'token');
+    assert.equal(observedRequest.faceVerificationSessionId, null);
+  }
 });
 
 test('does not request an integrity token when backend policy marks it optional', async () => {

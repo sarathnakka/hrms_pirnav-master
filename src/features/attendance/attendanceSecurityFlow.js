@@ -7,6 +7,7 @@ import {
   normalizeAttendanceType,
 } from './attendanceIntegrityHash';
 import { requestIntegrityToken } from './attendanceIntegrityProvider';
+import { getAttendanceNetworkEvidence } from './attendanceNetworkEvidence';
 import {
   createAttendanceSecurityChallenge,
   verifyAttendanceSecurity,
@@ -65,6 +66,7 @@ export async function authorizeAttendanceSecurity({
   deviceIdHashProvider = getAttendanceDeviceIdHash,
   challengeProvider = createAttendanceSecurityChallenge,
   integrityProvider = requestIntegrityToken,
+  networkEvidenceProvider = getAttendanceNetworkEvidence,
   verificationProvider = verifyAttendanceSecurity,
 }) {
   const normalizedType = normalizeAttendanceType(attendanceType);
@@ -128,6 +130,9 @@ export async function authorizeAttendanceSecurity({
   }
   if (!isCurrent()) return { success: false, cancelled: true };
 
+  const networkEvidence = await networkEvidenceProvider();
+  if (!isCurrent()) return { success: false, cancelled: true };
+
   const verificationResult = await verificationProvider({
     attemptId: challengeResult.data.attemptId,
     platform: 'Android',
@@ -140,6 +145,8 @@ export async function authorizeAttendanceSecurity({
     deviceIdHash,
     appVersion: Constants.expoConfig?.version || '',
     faceVerificationSessionId: null,
+    isVpnOrProxyDetected: networkEvidence.isVpnOrProxyDetected,
+    networkTransport: networkEvidence.networkTransport,
   });
   if (!verificationResult.success || !isCurrent()) {
     return isCurrent() ? verificationResult : { success: false, cancelled: true };

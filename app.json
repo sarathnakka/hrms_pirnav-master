@@ -20,6 +20,7 @@
     },
     "android": {
       "package": "com.pirnav.hrms",
+      "permissions": ["ACCESS_NETWORK_STATE"],
       "googleServicesFile": "./google-services.json",
       "icon": "./assets/app-icon.png",
       "adaptiveIcon": {
